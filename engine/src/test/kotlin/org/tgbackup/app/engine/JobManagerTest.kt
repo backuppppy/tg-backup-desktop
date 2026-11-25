@@ -33,12 +33,12 @@ class JobManagerTest {
     private fun dataDir(): File =
         Files.createTempDirectory("jobs").resolve("תיקייה עם רווח").toFile().apply { mkdirs() }
 
-    private fun manager(store: Store, dir: File, latestTick: Long = 3_600_000, latestRetry: Long = 20_000): JobManager {
+    private fun manager(store: Store, dir: File, latestTick: Long = 3_600_000, latestRetry: Long = 20_000, passRefreshGap: Long = 60_000): JobManager {
         val log = LogBus(dir)
         // No account is configured, so no job reaches the runner and exports is never invoked.
         // A slow CI machine can miss a 50 ms tick, so these real-time tests do not cap a segment at two ticks
         // (that cap is tested with a hand-moved clock).
-        return JobManager(store, AccountManager(dir, log), log, scope, runTick = 50, latestTick = latestTick, latestRetry = latestRetry, maxSegment = 60_000) { error("unused") }
+        return JobManager(store, AccountManager(dir, log), log, scope, runTick = 50, latestTick = latestTick, latestRetry = latestRetry, passRefreshGap = passRefreshGap, maxSegment = 60_000) { error("unused") }
     }
 
     private fun waitUntil(what: String, timeoutMs: Long = 5_000, cond: () -> Boolean) {
@@ -398,6 +398,72 @@ class JobManagerTest {
         assertEquals(500L, store.progress("j1").latestId)
         // Saved, so a stopped job and the next launch show it too.
         assertEquals(500L, manager(store, dir).status().latestId)
+    }
+
+    @Test
+    fun aPositionPastTheLatestIdReadsTheSourceOnce() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir, Progress(latestId = 100))
+        val jobs = manager(store, dir)
+        val reads = AtomicInteger()
+        jobs.periodicRefresh = { id -> reads.incrementAndGet(); jobs.saveRefreshed(id, "src", 500) }
+
+        jobs.reporter("j1").position(150)
+
+        waitUntil("the source was read") { reads.get() == 1 && jobs.status().latestId == 500L }
+        Thread.sleep(200)
+        assertEquals(1, reads.get())
+        assertEquals(500L, store.progress("j1").latestId)
+    }
+
+    @Test
+    fun aPositionPastTheLatestIdReadsAtMostOncePerGap() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir, Progress(latestId = 100))
+        val jobs = manager(store, dir, passRefreshGap = 60_000)
+        val reads = AtomicInteger()
+        // The read fails: the position stays the fallback.
+        jobs.periodicRefresh = { reads.incrementAndGet(); null }
+
+        val r = jobs.reporter("j1")
+        r.position(150)
+        r.position(160)
+        r.position(170)
+
+        waitUntil("the source was read") { reads.get() == 1 }
+        Thread.sleep(200)
+        assertEquals(1, reads.get())
+        assertEquals(170L, jobs.status().latestId)
+    }
+
+    @Test
+    fun aPositionReadsAgainOnceTheGapPassed() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir, Progress(latestId = 100))
+        var now = 1_000_000L
+        val log = LogBus(dir)
+        val jobs = JobManager(store, AccountManager(dir, log), log, scope, runTick = 50, wallClock = { now }, passRefreshGap = 60_000) { error("unused") }
+        val reads = AtomicInteger()
+        jobs.periodicRefresh = { reads.incrementAndGet(); null }
+
+        val r = jobs.reporter("j1")
+        r.position(150)
+        waitUntil("first read") { reads.get() == 1 }
+        now += 59_000
+        r.position(160)
+        Thread.sleep(200)
+        assertEquals(1, reads.get(), "inside the gap")
+        now += 2_000
+        r.position(170)
+        waitUntil("second read after the gap") { reads.get() == 2 }
+    }
+
+    @Test
+    fun theLatestIdIsReadEveryTenMinutesByDefault() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = JobManager(Store(dir), AccountManager(dir, log), log, scope) { error("unused") }
+        assertEquals(600_000L, jobs.latestTickMs)
     }
 
     @Test
