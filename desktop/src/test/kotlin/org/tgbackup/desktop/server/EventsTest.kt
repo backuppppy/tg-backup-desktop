@@ -25,6 +25,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -37,6 +38,7 @@ import org.tgbackup.app.data.Job
 import org.tgbackup.app.data.Progress
 import org.tgbackup.app.engine.Level
 import org.tgbackup.desktop.DesktopApp
+import org.tgbackup.desktop.DesktopBuildConfig
 import org.tgbackup.desktop.PowerRequests
 import java.net.Socket
 import java.nio.file.Files
@@ -119,6 +121,7 @@ class EventsTest {
         val o = TgbJson.parseToJsonElement(text).jsonObject
         assertEquals(BuildConfig.VERSION_NAME, o["version"]!!.jsonPrimitive.content)
         assertTrue(o["tdlibVersion"]!!.jsonPrimitive.content.isNotEmpty())
+        assertEquals(DesktopBuildConfig.BUILD_NUMBER, o["build"]!!.jsonPrimitive.int)
         val acc = o["accounts"]!!.jsonArray.single().jsonObject
         assertTrue(acc["hasApiHash"]!!.jsonPrimitive.boolean)
         val st = o["accountStates"]!!.jsonArray.single().jsonObject

@@ -13,7 +13,7 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
-      - run: ./gradlew test
+      - run: ./gradlew test -PtgbBuild=${{ github.run_number }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -57,7 +57,7 @@ jobs:
         shell: pwsh
         env:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
-        run: ./gradlew.bat test
+        run: ./gradlew.bat test -PtgbBuild=${{ github.run_number }}
       - name: TDLib probe without NativeTmp (Hebrew TEMP, evidence only)
         shell: pwsh
         env:
@@ -66,7 +66,7 @@ jobs:
         run: |
           # Records whether the library itself can load its DLLs from a Hebrew java.io.tmpdir.
           # The result is printed, not asserted: the program never runs this way.
-          $out = ./gradlew.bat :desktop:tdlibSmoke 2>&1 | Out-String
+          $out = ./gradlew.bat :desktop:tdlibSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
           $code = $LASTEXITCODE
           $out -split "`n" | Select-String -Pattern 'TDLIB_|JAVA_TMPDIR|Exception|UnsatisfiedLink|Caused by' |
             Select-Object -First 20 | ForEach-Object { Write-Host "HEBREW_TMP_PROBE_LINE $($_.Line.Trim())" }
@@ -78,7 +78,7 @@ jobs:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
         run: |
           # Same Hebrew LOCALAPPDATA and TEMP; the program must move java.io.tmpdir to ASCII by itself.
-          $out = ./gradlew.bat :desktop:tdlibSmoke 2>&1 | Out-String
+          $out = ./gradlew.bat :desktop:tdlibSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -ne 0) { exit $code }
@@ -97,7 +97,7 @@ jobs:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
         run: |
           # The real DesktopApp with a dummy account: TDLib must start through the engine under a Hebrew path.
-          $out = ./gradlew.bat :desktop:engineSmoke 2>&1 | Out-String
+          $out = ./gradlew.bat :desktop:engineSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -ne 0) { exit $code }
@@ -149,7 +149,7 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          ./gradlew.bat ":desktop:package${{ matrix.task }}" | Tee-Object -FilePath "${{ runner.temp }}\package.log"
+          ./gradlew.bat ":desktop:package${{ matrix.task }}" "-PtgbBuild=${{ github.run_number }}" | Tee-Object -FilePath "${{ runner.temp }}\package.log"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # TGBackup.iss prints INNO_LANGUAGE he|en: the installer's own messages must be Hebrew.
           $lang = Select-String -Path "${{ runner.temp }}\package.log" -Pattern 'INNO_LANGUAGE (\w+)' | Select-Object -First 1

@@ -45,7 +45,8 @@ export function render(root, state) {
   }
   // A switch being saved keeps the user's choice until the server's answer comes back.
   if (view.saving === 0) syncSwitches();
-  const text = state.version ? `גרסה ${state.version} · TDLib ${state.tdlibVersion}` : '';
+  const buildText = state.build > 0 ? `בנייה ${state.build}` : 'בנייה מקומית';
+  const text = state.version ? `גרסה ${state.version} · ${buildText} · TDLib ${state.tdlibVersion}` : '';
   if (view.version.textContent !== text) view.version.textContent = text;
   if (!remoteViewer) renderRemote({ ...DEFAULT_REMOTE, ...(state.remote ?? {}) });
 }

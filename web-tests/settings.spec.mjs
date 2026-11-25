@@ -308,3 +308,35 @@ test.describe('the phone-access card', () => {
     await expect(page.locator('#toast')).toHaveText('כל המכשירים נותקו');
   });
 });
+
+/** Opens Settings against a stream that sends only this snapshot (the real one with the given version and build). */
+async function openWithSnapshot(page, patch) {
+  const { serverNow, ...real } = await (await page.request.get('/api/state')).json();
+  const snapshot = { ...real, ...patch };
+  await page.route('**/api/events', (route) => route.fulfill({
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+    body: `retry: 600000\nevent: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`,
+  }));
+  await open(page);
+  return snapshot;
+}
+
+test('the version line shows the CI run number next to the version', async ({ page }) => {
+  const s = await openWithSnapshot(page, { version: '0.3.1', build: 178 });
+  await expect(page.getByText(`גרסה 0.3.1 · בנייה 178 · TDLib ${s.tdlibVersion}`)).toBeVisible();
+});
+
+test('the version line says a local build when the run number is 0 or missing', async ({ page }) => {
+  const s = await openWithSnapshot(page, { version: '0.3.1', build: 0 });
+  await expect(page.getByText(`גרסה 0.3.1 · בנייה מקומית · TDLib ${s.tdlibVersion}`)).toBeVisible();
+  await page.unroute('**/api/events');
+  const { build, ...noBuild } = s;
+  await page.route('**/api/events', (route) => route.fulfill({
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
+    body: `retry: 600000\nevent: snapshot\ndata: ${JSON.stringify(noBuild)}\n\n`,
+  }));
+  await page.reload();
+  await expect(page.getByText(`גרסה 0.3.1 · בנייה מקומית · TDLib ${s.tdlibVersion}`)).toBeVisible();
+});

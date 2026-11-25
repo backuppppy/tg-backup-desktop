@@ -87,7 +87,7 @@ test('settings shows the version and the links', async ({ page }) => {
   const state = await (await page.request.get('/api/state')).json();
   await open(page, '#settings');
   await expect(page.locator('[data-screen="settings"]')).toBeVisible();
-  await expect(page.getByText(`גרסה ${state.version} · TDLib ${state.tdlibVersion}`)).toBeVisible();
+  await expect(page.getByText(`גרסה ${state.version} · בנייה מקומית · TDLib ${state.tdlibVersion}`)).toBeVisible();
   await expect(page.getByRole('heading', { name: 'עבודה ברקע' })).toBeVisible();
   await expect(page.getByText('כשמשימה או ייצוא רצים וסוגרים את החלון, התוכנה ממשיכה לפעול ברקע (ענן ליד השעון). כשאין משימות פעילות, סגירת החלון מסיימת אותה. כדי שהמשימות יתקדמו, המחשב צריך להיות דלוק.')).toBeVisible();
   await expect(page.getByRole('link', { name: 'קבוצת טלגרם' })).toHaveAttribute('href', 'https://t.me/backuppppy');

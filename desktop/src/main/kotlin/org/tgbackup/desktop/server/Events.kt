@@ -29,6 +29,7 @@ import org.tgbackup.app.engine.LogEntry
 import org.tgbackup.app.export.PasswordRequest
 import org.tgbackup.app.export.RunningExport
 import org.tgbackup.desktop.DesktopApp
+import org.tgbackup.desktop.DesktopBuildConfig
 import org.tgbackup.desktop.DesktopPrefsData
 import org.tgbackup.desktop.remote.RemoteStatusDto
 import org.tgbackup.export.ExportState
@@ -106,6 +107,7 @@ class Events(private val app: DesktopApp) {
         val waiting = app.exports.passwords.value.toDtos()
         return SnapshotDto(
             version = BuildConfig.VERSION_NAME,
+            build = DesktopBuildConfig.BUILD_NUMBER,
             tdlibVersion = TdlibVersion,
             accounts = config.accounts.map { it.toDto() },
             accountStates = app.accountStates(config.accounts),

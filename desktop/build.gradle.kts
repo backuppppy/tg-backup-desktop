@@ -28,10 +28,14 @@ val webviewNatives: Configuration by configurations.creating
 // The DSN of the Sentry project (a public ingest key); -Ptgb.sentryDsn=... overrides it.
 val sentryDsn = providers.gradleProperty("tgb.sentryDsn")
     .orElse("https://4d012b67000db5cb50794b15ff6c165c@o4510215210598400.ingest.de.sentry.io/4512414932729936")
+// The GitHub Actions run number (-PtgbBuild=...), shown next to the version; 0 is a local build.
+val buildNumber = providers.gradleProperty("tgbBuild").map { it.trim().toInt() }.orElse(0)
 val generateDesktopBuildConfig = tasks.register("generateDesktopBuildConfig") {
     val outDir = layout.buildDirectory.dir("generated/desktopbuildconfig")
     val dsn = sentryDsn
+    val build = buildNumber
     inputs.property("sentryDsn", dsn)
+    inputs.property("buildNumber", build)
     outputs.dir(outDir)
     doLast {
         val f = outDir.get().file("org/tgbackup/desktop/DesktopBuildConfig.kt").asFile
@@ -42,6 +46,7 @@ val generateDesktopBuildConfig = tasks.register("generateDesktopBuildConfig") {
 
             object DesktopBuildConfig {
                 const val SENTRY_DSN: String = "${dsn.get()}"
+                const val BUILD_NUMBER: Int = ${build.get()}
             }
             """.trimIndent() + "\n",
         )

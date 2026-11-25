@@ -226,6 +226,8 @@ data class LogEventDto(val entries: List<LogEntryDto>, val cleared: Boolean)
 @Serializable
 data class SnapshotDto(
     val version: String,
+    /** The GitHub Actions run number of this build; 0 for a local build. */
+    val build: Int = 0,
     val tdlibVersion: String,
     val accounts: List<AccountDto>,
     val accountStates: List<AccountStateDto>,
