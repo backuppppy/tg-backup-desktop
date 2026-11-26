@@ -8,6 +8,8 @@ import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.WString
+import com.sun.jna.platform.win32.Shell32
+import com.sun.jna.platform.win32.WinUser
 import io.sentry.Sentry
 import org.tgbackup.app.BuildConfig
 import org.tgbackup.desktop.server.ApiServer
@@ -84,6 +86,7 @@ private fun run(smoke: AppSmoke, startHidden: Boolean): Int {
     // `--smoke` never changes Windows' sleep settings (its seeded job could count as work).
     var server: ApiServer? = null
     lateinit var app: DesktopApp
+    lateinit var loop: WindowLoop
     app = DesktopApp(
         dataDir, autostart = Autostart.forLaunch(smoke.enabled), sleepOverride = !smoke.enabled,
         // The phone's server shares the window server's command locks and loaded chats; it exists before app.start().
@@ -93,6 +96,11 @@ private fun run(smoke: AppSmoke, startHidden: Boolean): Int {
             remote.start()
             AutoCloseable { remote.stop() }
         },
+        // `--smoke` never asks GitHub for updates.
+        updateFetch = if (smoke.enabled) ({ null }) else ::fetchLatestRelease,
+        // The installer started: the program ends the normal way (the window closes, then the shutdown below), so
+        // the jobs come back after the install. The installer closes a program still running too (CloseApplications).
+        installUpdate = { installer -> startInstaller(installer).also { started -> if (started) loop.exit() } },
     )
     // From here on, the configured phone numbers are masked in anything sent to Sentry.
     Telemetry.phones = { app.store.config.value.accounts.map { it.phone } }
@@ -106,7 +114,6 @@ private fun run(smoke: AppSmoke, startHidden: Boolean): Int {
     val profileDir = dataDir.resolve("webview2")
     // `--smoke` keeps no tray: closing its window always ends it.
     val tray = if (smoke.enabled) null else Tray.createOrNull()
-    lateinit var loop: WindowLoop
     loop = WindowLoop(
         window = {
             AppWindow.open(
@@ -119,6 +126,7 @@ private fun run(smoke: AppSmoke, startHidden: Boolean): Int {
         tray = tray,
         startHidden = startHidden,
         toFront = AppWindow::toFront,
+        closeWindow = AppWindow::close,
     )
     val code = WindowLifecycle.run(
         open = {
@@ -185,6 +193,20 @@ private fun exitQuietly(line: String?): Nothing {
 private fun wipeExceptLock(dataDir: Path) {
     dataDir.listDirectoryEntries().filter { it.fileName.toString() != SingleInstance.LOCK_NAME }
         .forEach { it.deleteRecursively() }
+}
+
+/**
+ * Starts the downloaded update's installer with `/SILENT` through the shell: it asks for an administrator's consent
+ * (UAC), which a plain process start cannot (the installer needs admin rights). False when it did not start (the
+ * consent was refused, or Windows could not run it).
+ */
+private fun startInstaller(installer: Path): Boolean {
+    val result = Shell32.INSTANCE.ShellExecute(
+        null, "open", installer.toString(), "/SILENT", installer.parent.toString(), WinUser.SW_SHOWNORMAL,
+    ).toLong()
+    // ShellExecute's success is a value above 32.
+    println(if (result > 32) "UPDATE_INSTALLER_STARTED" else "UPDATE_INSTALLER_FAIL $result")
+    return result > 32
 }
 
 /** A blocking Windows error box (the window could not be shown, so this is the only way to tell the user). */

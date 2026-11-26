@@ -136,6 +136,10 @@ object AppWindow {
     @Volatile
     private var current: HWND? = null
 
+    /** Ends the open window's message loop (any thread); null while there is none. */
+    @Volatile
+    private var closeCurrent: (() -> Unit)? = null
+
     /**
      * Opens [url] and blocks until the window is closed ([WindowOutcome.CLOSED]); returns
      * [WindowOutcome.NO_WEBVIEW] at once when WebView2 cannot be created. The WebView2 profile goes to [profileDir]
@@ -229,16 +233,23 @@ object AppWindow {
         // Opened again from the tray or for a second launch: in front, not behind the window that was active.
         hwnd?.let(User32.INSTANCE::SetForegroundWindow)
         current = hwnd
+        closeCurrent = close
         try {
             runCatching(onUp)
             lib.webview_run(w)
         } finally {
+            closeCurrent = null
             current = null
             synchronized(alive) { alive.set(false) }
             lib.webview_destroy(w)
             keepAlive.removeAll(callbacks)
         }
         return WindowOutcome.CLOSED
+    }
+
+    /** Closes the open window, as its X would (an update's installer takes over); nothing when none is open. */
+    fun close() {
+        closeCurrent?.invoke()
     }
 
     /**

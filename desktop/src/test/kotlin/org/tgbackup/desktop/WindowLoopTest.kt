@@ -50,6 +50,7 @@ class WindowLoopTest {
         window: () -> WindowOutcome = this.window,
         busyFlag: () -> Boolean = { busy },
         toFront: () -> Boolean = { events += "front"; true },
+        closeWindow: () -> Unit = { events += "close" },
     ) = WindowLoop(
         window = window,
         busy = busyFlag,
@@ -57,6 +58,7 @@ class WindowLoopTest {
         startHidden = startHidden,
         toFront = toFront,
         sleep = { events += "sleep $it" },
+        closeWindow = closeWindow,
     )
 
     /** Runs the loop on its own thread (it blocks while it waits in the tray). */
@@ -454,5 +456,34 @@ class WindowLoopTest {
         })
         assertEquals(WindowOutcome.CLOSED, l.run())
         assertEquals(listOf("window", "front"), events.toList())
+    }
+
+    @Test
+    fun exitClosesTheOpenWindowAndEndsWhileWorkRuns() {
+        val closed = CompletableFuture<Unit>()
+        val tray = FakeTray()
+        lateinit var l: WindowLoop
+        l = loop(
+            busy = true, tray = tray,
+            window = { events += "window"; closed.get(5, TimeUnit.SECONDS); WindowOutcome.CLOSED },
+            closeWindow = { events += "close"; closed.complete(Unit) },
+        )
+        val result = start(l)
+        waitUntil("the window") { events.contains("window") }
+        l.exit()
+        // Work runs, yet no tray: the installer is taking over.
+        assertEquals(WindowOutcome.CLOSED, result.get(5, TimeUnit.SECONDS))
+        assertEquals(listOf("window", "close"), events.toList())
+    }
+
+    @Test
+    fun exitFromTheTrayEndsToo() {
+        val tray = FakeTray()
+        val l = loop(busy = true, tray = tray, startHidden = true)
+        val result = start(l)
+        waitUntil("the icon") { tray.shown.get() }
+        l.exit()
+        assertEquals(WindowOutcome.CLOSED, result.get(5, TimeUnit.SECONDS))
+        assertEquals(listOf("icon", "hide"), events.toList())
     }
 }

@@ -122,6 +122,7 @@ class Events(private val app: DesktopApp) {
             serverNow = System.currentTimeMillis(),
             desktopPrefs = app.prefs.value.value,
             remote = app.remote.status.value,
+            update = app.updates.state.value,
         )
     }
 
@@ -189,6 +190,7 @@ class Events(private val app: DesktopApp) {
         forward("exportPrefs", ExportPrefsDto.serializer(), prefs, snap.exportPrefs)
         forward("desktopPrefs", DesktopPrefsData.serializer(), app.prefs.value, snap.desktopPrefs)
         forward("remote", RemoteStatusDto.serializer(), app.remote.status, snap.remote)
+        forward("update", UpdateDto.serializer().nullable, app.updates.state, snap.update)
         forward("export", RunningExportDto.serializer().nullable, export, snap.runningExport)
         // `passwords` is the list; `password` (its oldest) is kept for pages that read only that.
         launch {

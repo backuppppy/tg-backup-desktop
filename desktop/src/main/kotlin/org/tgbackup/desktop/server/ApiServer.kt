@@ -144,6 +144,7 @@ fun Route.appRoutes(
     accountRoutes(app, locks, handles)
     exportRoutes(app, events, handles)
     remoteRoutes(app)
+    updateRoutes(app)
     extraRoutes(events)
     webRoutes()
 }

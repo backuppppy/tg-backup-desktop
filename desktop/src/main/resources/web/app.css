@@ -61,6 +61,23 @@ a { color: var(--primary); }
 }
 .banner[hidden] { display: none; }
 
+/* The update banner (an official release newer than this build), above the screens. */
+.update-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 8px 12px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--surface-variant);
+}
+.update-banner[hidden] { display: none; }
+.update-banner .update-text { font-weight: 600; }
+.update-banner .update-error { color: var(--error); }
+.update-banner .update-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+.update-notes { white-space: pre-wrap; max-height: 50vh; overflow: auto; }
+
 main {
   padding: 12px 12px calc(var(--nav-height) + 24px);
   max-width: 900px;

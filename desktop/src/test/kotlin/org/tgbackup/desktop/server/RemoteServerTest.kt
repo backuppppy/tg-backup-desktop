@@ -196,6 +196,19 @@ class RemoteServerTest : RouteTestBase() {
     }
 
     @Test
+    fun updateInstallIsRefusedRemotely() {
+        withRemote { client ->
+            val session = client.login().session()
+            client.postWith("/api/update/install", session).assertError(HttpStatusCode.Forbidden, "זמין רק במחשב")
+        }
+        // On the PC it is taken (with nothing offered it does nothing), and "אחר כך" too.
+        withServer { client ->
+            client.postJson("/api/update/install").assertOk()
+            client.postJson("/api/update/snooze").assertOk()
+        }
+    }
+
+    @Test
     fun snapshotSaysRemote() {
         withRemote { client ->
             val session = client.login().session()

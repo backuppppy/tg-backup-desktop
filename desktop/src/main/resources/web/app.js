@@ -2,7 +2,8 @@
 // side (the split view, lib/layout.js), and the global two-step password dialog of the export session (inventory 2c).
 import { connect } from './lib/store.js';
 import { api } from './lib/api.js';
-import { h, formDialog, toast } from './lib/ui.js';
+import { h, formDialog, confirmDialog, toast } from './lib/ui.js';
+import { updateLine, workRuns, ASK_WHILE_RUNNING } from './lib/update.js';
 import { nextPassword, passwordAsker, passwordText, waitingPasswords } from './lib/password.js';
 import * as jobs from './screens/jobs.js';
 import * as accounts from './screens/accounts.js';
@@ -19,6 +20,7 @@ const SCREENS = { jobs, export: exportScreen, accounts, log, settings };
 const main = document.getElementById('screen');
 const title = document.getElementById('title');
 const banner = document.getElementById('banner');
+const updateBanner = document.getElementById('update');
 const tabLinks = [...document.querySelectorAll('nav.tabs a')];
 const modeSwitch = document.getElementById('mode-switch');
 const modeButtons = [...modeSwitch.querySelectorAll('button')];
@@ -272,6 +274,7 @@ function onState(next) {
   if (state.connected) seenSnapshot = true;
   title.textContent = state.version ? `TG Backup  v${state.version}` : 'TG Backup';
   banner.hidden = !seenSnapshot || state.connected;
+  renderUpdate();
   passwordDialog(nextPassword(state, answered));
   if (seenSnapshot) {
     // A job added or deleted: a share set by hand for the old number of jobs gives way to the automatic one.
@@ -330,6 +333,53 @@ function passwordDialog(request) {
     answer(ok ? field.value : null);
     // The next waiting request, if any, opens now (it needs no further event).
     passwordDialog(nextPassword(state, answered));
+  });
+}
+
+// ---------------------------------------------------------------- the update banner (future change 20)
+// An official release newer than this build, above the screens. The phone sees the line only: the install is the PC's.
+
+/** What the banner shows now, so a state change that is not about it does not draw its buttons again. */
+let updateDrawn = null;
+
+function renderUpdate() {
+  const u = seenSnapshot ? state.update ?? null : null;
+  const local = state.viewer !== 'remote';
+  const key = JSON.stringify([u, local]);
+  if (key === updateDrawn) return;
+  updateDrawn = key;
+  updateBanner.hidden = !u;
+  if (!u) {
+    updateBanner.replaceChildren();
+    return;
+  }
+  const button = (text, onclick, cls = 'text') => h('button', { type: 'button', class: cls, onclick }, text);
+  const buttons = !local || u.phase === 'downloading' || u.phase === 'ready' ? [] : [
+    button(u.phase === 'error' ? 'נסה שוב' : 'עדכן עכשיו', installUpdate, null),
+    button('מה חדש', () => showNotes(u)),
+    button('אחר כך', () => api('POST', '/api/update/snooze').catch((e) => toast(e.message))),
+  ];
+  updateBanner.replaceChildren(
+    h('span', { class: 'update-text' }, updateLine(u)),
+    u.phase === 'downloading' ? h('span', { class: 'update-status' }, `מוריד… ${u.progress}%`) : null,
+    u.phase === 'ready' ? h('span', { class: 'update-status' }, 'מפעיל את ההתקנה…') : null,
+    u.phase === 'error' && u.error ? h('span', { class: 'update-error' }, u.error) : null,
+    buttons.length ? h('span', { class: 'update-actions' }, buttons) : null,
+  );
+}
+
+/** "עדכן עכשיו": while work runs, asks first; the jobs come back after the install. */
+async function installUpdate() {
+  if (workRuns(state) && !(await confirmDialog({ title: 'עדכון', text: ASK_WHILE_RUNNING }))) return;
+  api('POST', '/api/update/install').catch((e) => toast(e.message));
+}
+
+function showNotes(u) {
+  formDialog({
+    title: `מה חדש בגרסה ${u.version}`,
+    content: [h('div', { class: 'update-notes' }, u.notes || 'אין פירוט לגרסה הזו.')],
+    okText: 'סגור',
+    cancelText: null,
   });
 }
 

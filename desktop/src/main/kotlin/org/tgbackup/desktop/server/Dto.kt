@@ -250,6 +250,24 @@ data class SnapshotDto(
     val viewer: String = VIEWER_LOCAL,
     /** Settings: the phone access (also `GET /api/remote`). */
     val remote: RemoteStatusDto,
+    /** An official release newer than this build, for the banner; null when there is none or it was put off. */
+    val update: UpdateDto? = null,
+)
+
+/**
+ * The update banner ([org.tgbackup.desktop.Updates]): an official release of [version] · [build], its installer's
+ * size and release notes. [phase] is `available`, `downloading` ([progress] 0-100), `ready` (downloaded and checked)
+ * or `error` ([error], in Hebrew).
+ */
+@Serializable
+data class UpdateDto(
+    val version: String,
+    val build: Int,
+    val sizeBytes: Long,
+    val notes: String,
+    val phase: String,
+    val progress: Int = 0,
+    val error: String? = null,
 )
 
 /** The `statuses` event: the jobs' statuses and the server's clock (epoch ms) when it was sent. */

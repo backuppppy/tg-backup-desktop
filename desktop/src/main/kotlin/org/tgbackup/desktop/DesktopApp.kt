@@ -65,6 +65,13 @@ class DesktopApp(
      * builds it, as it needs the window server's locks. Called only while the phone access is on.
      */
     startRemoteServer: (names: () -> Set<String>) -> AutoCloseable = { error("the phone's server is not set up") },
+    /**
+     * Reads GitHub's latest official release ([Updates]). Only the program (Main.kt) passes [fetchLatestRelease]:
+     * tests, the DevServer and the smokes never reach GitHub.
+     */
+    updateFetch: suspend (String) -> String? = { null },
+    /** Starts a downloaded installer and ends the program (Main.kt); true when the installer started. */
+    private val installUpdate: (installer: Path) -> Boolean = { false },
 ) : AutoCloseable {
 
     private val dir = Files.createDirectories(dataDir).toFile()
@@ -89,6 +96,14 @@ class DesktopApp(
 
     /** The phone's password and sessions. */
     val remoteAuth = RemoteAuth(dir)
+
+    /** The update banner: official releases newer than this build, checked from [start]. */
+    val updates = Updates(prefs, log, updateFetch, System::currentTimeMillis, scope, dataDir.resolve("updates"))
+
+    /** "עדכן עכשיו": downloads the installer when needed, starts it and ends the program ([installUpdate]). */
+    fun installUpdate() {
+        updates.install(installUpdate)
+    }
 
     /** The phone access: follows the Settings switch from [start]. */
     val remote = RemoteAccessController(
@@ -213,6 +228,9 @@ class DesktopApp(
 
         // The phone access follows its switch (Tailscale calls run on IO).
         remote.start()
+
+        // Official releases: now and every 24 h.
+        updates.start()
     }
 
     override fun close() {

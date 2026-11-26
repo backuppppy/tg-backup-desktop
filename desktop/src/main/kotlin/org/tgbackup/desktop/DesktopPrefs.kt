@@ -9,11 +9,20 @@ import org.tgbackup.io.AtomicFiles
 import java.io.File
 
 /**
- * The desktop's own settings: start with Windows (default off), keep the PC awake while work runs (default on) and
- * the phone access through Tailscale (default off).
+ * The desktop's own settings: start with Windows (default off), keep the PC awake while work runs (default on),
+ * the phone access through Tailscale (default off), and the update banner's "אחר כך" ([updateSnoozed]).
  */
 @Serializable
-data class DesktopPrefsData(val autostart: Boolean = false, val keepAwake: Boolean = true, val remoteAccess: Boolean = false)
+data class DesktopPrefsData(
+    val autostart: Boolean = false,
+    val keepAwake: Boolean = true,
+    val remoteAccess: Boolean = false,
+    val updateSnoozed: UpdateSnooze? = null,
+)
+
+/** The update of [tag] is not offered again before [until] (epoch ms). */
+@Serializable
+data class UpdateSnooze(val tag: String, val until: Long)
 
 /** [DesktopPrefsData] in `desktop.json` under [dir]. A missing or unreadable file gives the defaults. */
 class DesktopPrefs(private val dir: File) {

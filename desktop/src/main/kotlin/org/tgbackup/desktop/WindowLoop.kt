@@ -32,6 +32,8 @@ class WindowLoop(
     private val toFront: () -> Boolean = { false },
     private val retryDelayMs: Long = REOPEN_RETRY_MS,
     private val sleep: (Long) -> Unit = Thread::sleep,
+    /** Closes the open window from another thread ([exit]). */
+    private val closeWindow: () -> Unit = {},
 ) {
     private enum class State { STARTING, OPEN, CLOSING, HIDDEN, ENDED }
     private enum class Request { SHOW, QUIT }
@@ -40,6 +42,9 @@ class WindowLoop(
     private val requested = lock.newCondition()
     private var state = State.STARTING
     private var request: Request? = null
+
+    /** [exit] was called: the end, whatever runs. */
+    private var exiting = false
 
     /** The balloon still to be shown (once per launch). */
     private var notice: Pair<String, String>? = BACKGROUND_NOTICE
@@ -59,6 +64,7 @@ class WindowLoop(
         var startedHidden = hidden
         var first = true
         while (true) {
+            if (lock.withLock { exiting }) return WindowOutcome.CLOSED
             if (!hidden) {
                 val outcome = if (first) openWindow() else reopen()
                 first = false
@@ -72,6 +78,7 @@ class WindowLoop(
                     continue
                 }
                 if (outcome != WindowOutcome.CLOSED) return outcome
+                if (lock.withLock { exiting }) return outcome
                 // A second launch that came while the window closed wins over the end.
                 val background = tray != null && !showPending() && busy() && !showPending()
                 if (!background) {
@@ -172,6 +179,20 @@ class WindowLoop(
         if (front && runCatching(toFront).getOrDefault(false)) {
             lock.withLock { if (state == State.OPEN && request == Request.SHOW) request = null }
         }
+    }
+
+    /**
+     * Ends the program whatever runs (an update's installer was started): the open window is closed ([closeWindow])
+     * and neither the tray nor a [show] keeps it; the caller's shutdown then runs as after any last close.
+     */
+    fun exit() {
+        val open = lock.withLock {
+            exiting = true
+            request = Request.QUIT
+            requested.signalAll()
+            state == State.OPEN || state == State.STARTING
+        }
+        if (open) runCatching(closeWindow)
     }
 
     /** "יציאה": ends the program from the tray, without a question. */
