@@ -486,4 +486,24 @@ class WindowLoopTest {
         assertEquals(WindowOutcome.CLOSED, result.get(5, TimeUnit.SECONDS))
         assertEquals(listOf("icon", "hide"), events.toList())
     }
+
+    @Test
+    fun anExitWhileTheWindowOpensClosesItOnceItIsUp() {
+        val closed = CompletableFuture<Unit>()
+        val closes = AtomicInteger()
+        lateinit var l: WindowLoop
+        l = loop(
+            busy = true, tray = FakeTray(),
+            window = {
+                // The exit comes before the window is on screen: the first close finds nothing.
+                l.exit()
+                l.windowUp()
+                closed.get(5, TimeUnit.SECONDS)
+                WindowOutcome.CLOSED
+            },
+            closeWindow = { if (closes.incrementAndGet() >= 2) closed.complete(Unit) },
+        )
+        assertEquals(WindowOutcome.CLOSED, start(l).get(5, TimeUnit.SECONDS))
+        assertEquals(2, closes.get())
+    }
 }

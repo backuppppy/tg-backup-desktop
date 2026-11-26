@@ -33,6 +33,7 @@ import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.exists
 import kotlin.io.path.fileSize
@@ -44,11 +45,15 @@ const val LATEST_RELEASE_URL = "https://api.github.com/repos/backuppppy/tg-backu
 /** How often a running program looks for a new official release (and once at start). */
 const val UPDATE_CHECK_EVERY_MS = 24 * 3_600_000L
 
+/** How long a download may get no bytes before it is given up. */
+const val DOWNLOAD_STALL_MS = 60_000L
+
 /** How long "אחר כך" hides the banner for the same release. */
 const val UPDATE_SNOOZE_MS = 24 * 3_600_000L
 
 private const val MSG_DOWNLOAD_FAILED = "הורדת העדכון נכשלה. אפשר לנסות שוב."
 private const val MSG_BAD_FILE = "הקובץ שהורד פגום. אפשר לנסות שוב."
+private const val MSG_STALLED = "ההורדה נתקעה. אפשר לנסות שוב."
 private const val MSG_NOT_LAUNCHED = "ההתקנה לא הופעלה. אפשר לנסות שוב."
 
 /** An official release: tag `v<version>-build.<build>` with its installer (`TGBackup-Setup-*.exe`). */
@@ -61,6 +66,8 @@ data class OfficialRelease(
     val size: Long,
     /** The asset's `digest` (`sha256:<hex>`) as hex; null when GitHub gave none (then only the size is checked). */
     val sha256: String?,
+    /** GitHub gave a `digest` that is not `sha256:<64 hex>`: only the size is checked (logged once). */
+    val digestInvalid: Boolean = false,
 )
 
 private val TAG = Regex("""^v(\d+(?:\.\d+)*)-build\.(\d+)$""")
@@ -84,6 +91,7 @@ fun parseLatest(text: String): OfficialRelease? = runCatching {
         assetUrl = asset.string("browser_download_url") ?: return null,
         size = asset["size"]?.jsonPrimitive?.longOrNull ?: return null,
         sha256 = asset.string("digest")?.let { SHA256.matchEntire(it)?.groupValues?.get(1)?.lowercase() },
+        digestInvalid = asset.string("digest")?.let { !SHA256.matches(it) } ?: false,
     )
 }.getOrNull()
 
@@ -113,6 +121,8 @@ class Updates(
     private val currentBuild: Int = DesktopBuildConfig.BUILD_NUMBER,
     /** Opens the installer's bytes (GitHub redirects the asset URL); throws when it cannot. */
     private val open: suspend (String) -> InputStream = ::openDownload,
+    /** A download with no new bytes for this long is given up (the stream is closed); "נסה שוב" then shows. */
+    private val stallMs: Long = DOWNLOAD_STALL_MS,
 ) {
     private data class Offer(val release: OfficialRelease, val phase: String = "available", val progress: Int = 0, val error: String? = null)
 
@@ -123,6 +133,10 @@ class Updates(
     private val downloading = Mutex()
     private val installing = AtomicBoolean(false)
     private var wakeUp: Job? = null
+    private var warnedDigest: String? = null
+
+    /** When the running download last got bytes (System.nanoTime), for the stall watchdog. */
+    private val lastBytesAt = AtomicLong(0)
 
     /** Checks now and then every 24 h, until [scope] ends. An installer left from an earlier update goes first. */
     fun start() {
@@ -140,9 +154,15 @@ class Updates(
     /** One check: a release newer than this build is offered (a newer one replaces an older offer). */
     suspend fun checkNow() {
         val text = runCatching { fetch(LATEST_RELEASE_URL) }.getOrNull()
+        // One line per check (at start and daily), no Sentry: offline, a GitHub error and 404 (no official release) look alike.
+        if (text == null) log.info("בדיקת עדכון: אין גרסה רשמית או שהבדיקה נכשלה (אין רשת / שגיאה מ-GitHub / HTTP 404)")
         val release = text?.let(::parseLatest)
         if (text != null) {
             val wanted = release?.takeIf { isNewer(currentBuild, it) }
+            if (wanted != null && wanted.digestInvalid && warnedDigest != wanted.tag) {
+                warnedDigest = wanted.tag
+                log.info("עדכון ${wanted.version}: digest לא תקין — בודק רק גודל")
+            }
             setOffer { current ->
                 when {
                     wanted == null -> current?.takeIf { it.phase == "downloading" }
@@ -170,18 +190,34 @@ class Updates(
         if (offer.value?.phase == "ready" && target.exists() && target.fileSize() == release.size) return target
         setOffer { it?.copy(phase = "downloading", progress = 0, error = null) }
         val part = dir.resolve("${target.fileName}.part")
+        var stalled = false
+        var watchdog: Job? = null
         try {
             val input = open(release.assetUrl)
+            lastBytesAt.set(System.nanoTime())
+            // A read that blocks with the connection still open: closing the stream ends it.
+            watchdog = scope.launch {
+                while (true) {
+                    delay((stallMs / 4).coerceAtLeast(10))
+                    if ((System.nanoTime() - lastBytesAt.get()) / 1_000_000 >= stallMs) {
+                        stalled = true
+                        runCatching { input.close() }
+                        return@launch
+                    }
+                }
+            }
             withContext(Dispatchers.IO) { input.use { copyChecked(it, release, part) } }
             Files.move(part, target, StandardCopyOption.REPLACE_EXISTING)
         } catch (e: Throwable) {
             runCatching { part.deleteIfExists() }
             runCatching { target.deleteIfExists() }
             if (e is CancellationException) throw e
-            val message = (e as? UpdateFailed)?.message ?: MSG_DOWNLOAD_FAILED
+            val message = if (stalled) MSG_STALLED else (e as? UpdateFailed)?.message ?: MSG_DOWNLOAD_FAILED
             fail(message)
             log.warn("$message (${e::class.java.simpleName}: ${e.message})")
-            throw (e as? UpdateFailed) ?: UpdateFailed(message, e)
+            throw (e as? UpdateFailed)?.takeUnless { stalled } ?: UpdateFailed(message, e)
+        } finally {
+            watchdog?.cancel()
         }
         setOffer { it?.copy(phase = "ready", progress = 100) }
         target
@@ -216,6 +252,7 @@ class Updates(
                 val n = input.read(buf)
                 if (n < 0) break
                 read += n
+                lastBytesAt.set(System.nanoTime())
                 // More than GitHub said: not the file it described.
                 if (read > release.size) throw UpdateFailed(MSG_BAD_FILE)
                 digest.update(buf, 0, n)
@@ -280,7 +317,7 @@ suspend fun fetchLatestRelease(url: String): String? = withContext(Dispatchers.I
 
 /** The installer's bytes (GitHub answers the asset URL with a redirect); an answer other than 200 throws. */
 private suspend fun openDownload(url: String): InputStream = withContext(Dispatchers.IO) {
-    val request = HttpRequest.newBuilder(URI(url)).header("User-Agent", "TGBackup").GET().build()
+    val request = HttpRequest.newBuilder(URI(url)).header("User-Agent", "TGBackup").timeout(Duration.ofSeconds(30)).GET().build()
     val r = http.send(request, HttpResponse.BodyHandlers.ofInputStream())
     if (r.statusCode() != 200) {
         r.body().close()

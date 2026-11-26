@@ -129,7 +129,12 @@ class WindowLoop(
      * that is answered by it. A [show] after it either reaches the window ([toFront]) or is kept for the next one.
      */
     fun windowUp() {
-        lock.withLock { if (state == State.OPEN) request = null }
+        val closeNow = lock.withLock {
+            if (state == State.OPEN) request = null
+            // An [exit] that came while the window was still opening found nothing to close: close it now.
+            exiting && state == State.OPEN
+        }
+        if (closeNow) runCatching(closeWindow)
     }
 
     private fun showPending(): Boolean = lock.withLock { request == Request.SHOW }

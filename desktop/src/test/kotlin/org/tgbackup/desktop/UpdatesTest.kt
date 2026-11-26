@@ -110,6 +110,43 @@ class UpdatesTest {
         u.checkNow()
         assertNull(u.state.value)
         assertEquals(listOf(LATEST_RELEASE_URL), fetched)
+        // One log line for the failed check (offline / GitHub error / 404).
+        assertEquals(1, log.entries.value.count { it.msg.startsWith("בדיקת עדכון:") })
+    }
+
+    @Test
+    fun aMalformedDigestIsLoggedOnceAndOnlyTheSizeIsChecked() = runBlocking {
+        answer = latestJson(200, size = 5, digest = "md5:abc")
+        val u = updates()
+        u.checkNow()
+        u.checkNow()
+        assertEquals(1, log.entries.value.count { it.msg.contains("digest לא תקין") })
+        assertTrue(u.download().exists())
+    }
+
+    @Test
+    fun aDownloadWithNoNewBytesIsGivenUpAsStalled() = runBlocking {
+        answer = latestJson(200, size = 5)
+        val release = java.util.concurrent.CountDownLatch(1)
+        // Sends 2 bytes, then blocks (the connection stays open) until closed.
+        val stuck = object : java.io.InputStream() {
+            var sent = false
+            override fun read(): Int = -1
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (!sent) { sent = true; b[off] = 1; b[off + 1] = 2; return 2 }
+                release.await()
+                throw java.io.IOException("closed")
+            }
+            override fun close() = release.countDown()
+        }
+        val u = Updates(
+            prefs, log, fetch = { answer }, now = { clock }, scope = scope, dir = root.resolve("updates"),
+            currentBuild = 178, open = { stuck }, stallMs = 200,
+        )
+        u.checkNow()
+        assertFailsWith<UpdateFailed> { u.download() }
+        assertEquals("error", u.state.value?.phase)
+        assertEquals("ההורדה נתקעה. אפשר לנסות שוב.", u.state.value?.error)
     }
 
     @Test

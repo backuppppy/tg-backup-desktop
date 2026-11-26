@@ -200,6 +200,7 @@ class RemoteServerTest : RouteTestBase() {
         withRemote { client ->
             val session = client.login().session()
             client.postWith("/api/update/install", session).assertError(HttpStatusCode.Forbidden, "זמין רק במחשב")
+            client.postWith("/api/update/snooze", session).assertError(HttpStatusCode.Forbidden, "זמין רק במחשב")
         }
         // On the PC it is taken (with nothing offered it does nothing), and "אחר כך" too.
         withServer { client ->
