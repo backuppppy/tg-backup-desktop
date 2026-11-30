@@ -622,7 +622,10 @@ class TakeoutJobRunner(
                 reportReupload(w, m, "restricted-without-check", emptyMap(), "${e.code} ${e.type}")
                 return reupload(w.account, m.vid)
             } catch (e: Exception) {
-                if (isNoWriteRight(e.message ?: "")) throw SenderCannotPost(w.account.tag, w.account.account.isBot)
+                // A failed read of the source (TakeoutCopier.SourceReadFailed) is not a refusal by the target.
+                if (e !is TakeoutCopier.SourceReadFailed && isNoWriteRight(e.message ?: "")) {
+                    throw SenderCannotPost(w.account.tag, w.account.account.isBot)
+                }
                 if (fail(m, who, e.message ?: e.javaClass.simpleName, ++attempts)) return false
             }
         }

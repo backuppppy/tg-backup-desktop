@@ -647,4 +647,55 @@ class JobManagerTest {
         assertEquals(50L, jobs.status().latestId)
         assertFalse(jobs.isRunning("j1"))
     }
+
+    private val botReason = "⛔ נעצרה: הבוט X לא יכול לכתוב ביעד"
+
+    @Test
+    fun aSavedStopReasonIsShownAfterARestart() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        store.updateConfig { it.copy(stopReasons = mapOf("j1" to botReason, "gone" to botReason)) }
+
+        val jobs = manager(store, dir)
+
+        assertEquals(botReason, jobs.status().phase)
+        assertFalse(jobs.isRunning("j1"))
+        // A reason of a job that is not in the config gets no status.
+        assertFalse("gone" in jobs.statuses.value)
+    }
+
+    @Test
+    fun aRunThatStoppedByItselfKeepsItsReasonUntilTheUserStartsItAgain() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        val jobs = manager(store, dir)
+        assertNull(jobs.start("j1"))
+
+        jobs.stopFor("j1", "j1", "הבוט X לא יכול לכתוב ביעד")
+        assertEquals(mapOf("j1" to botReason), store.config.value.stopReasons)
+        assertFalse("j1" in store.config.value.autoResume)
+        jobs.stop("j1")
+        assertTrue(runBlocking { jobs.awaitStopped("j1") })
+        assertEquals(botReason, jobs.status().phase)
+        // Saved: a new manager (an app restart) shows it too.
+        assertEquals(botReason, manager(store, dir).status().phase)
+
+        assertNull(jobs.start("j1"))
+        assertTrue(store.config.value.stopReasons.isEmpty())
+        jobs.stop("j1")
+        assertTrue(runBlocking { jobs.awaitStopped("j1") })
+        assertEquals("עצור", jobs.status().phase)
+    }
+
+    @Test
+    fun forgettingAJobDropsItsStopReason() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        store.updateConfig { it.copy(stopReasons = mapOf("j1" to botReason)) }
+        val jobs = manager(store, dir)
+
+        jobs.forget("j1")
+
+        assertTrue(store.config.value.stopReasons.isEmpty())
+    }
 }

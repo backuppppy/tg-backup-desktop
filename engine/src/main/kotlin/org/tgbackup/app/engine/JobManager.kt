@@ -116,6 +116,10 @@ class JobManager(
     init {
         // Show saved progress for idle jobs as well.
         store.config.value.jobs.forEach { j -> showSavedProgress(j.id) }
+        // A job that stopped by itself keeps its reason on the card after the app restarts.
+        store.config.value.stopReasons.forEach { (id, reason) ->
+            if (store.config.value.jobs.any { it.id == id }) setStatus(id) { it.copy(phase = reason) }
+        }
     }
 
     /** Shows the saved position and run totals of [jobId] in its status. */
@@ -169,14 +173,11 @@ class JobManager(
         }
         // A job forgotten while it stopped keeps no status.
         if (jobId in _statuses.value) {
-            val phase = stopReasons.remove(jobId) ?: "עצור"
+            val phase = store.config.value.stopReasons[jobId] ?: "עצור"
             setStatus(jobId) { it.copy(running = false, paused = false, phase = phase, runningSince = 0) }
             runCatching { showSavedProgress(jobId) }.onFailure { e -> log.error("[$jobId] ${e.message}") }
         }
     }
-
-    /** Why a run stopped by itself (shown on the card instead of "עצור"). */
-    private val stopReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun setStatus(id: String, transform: (JobStatus) -> JobStatus) =
         _statuses.update { it + (id to transform(it[id] ?: JobStatus())) }
@@ -200,7 +201,8 @@ class JobManager(
             return "החשבון ${names.joinToString()} כבר עובד במשימה אחרת"
         }
 
-        store.updateConfig { it.copy(autoResume = it.autoResume + jobId) }
+        // A start by the user clears the reason the job last stopped by itself.
+        store.updateConfig { it.copy(autoResume = it.autoResume + jobId, stopReasons = it.stopReasons - jobId) }
         val paused = pauseFlags.getOrPut(jobId) { MutableStateFlow(false) }
         paused.value = false
 
@@ -321,11 +323,15 @@ class JobManager(
         }
     }
 
-    /** The run stops by itself with [reason] on the card, and is not resumed at the next start of the app. */
-    private fun stopFor(jobId: String, label: String, reason: String) {
+    /**
+     * The run stops by itself with [reason] on the card (saved, so it is shown after a restart as well), and is not
+     * resumed at the next start of the app. The caller ends the run.
+     */
+    internal fun stopFor(jobId: String, label: String, reason: String) {
         log.error("[$label] נעצרה: $reason")
-        stopReasons[jobId] = "⛔ נעצרה: $reason"
-        store.updateConfig { it.copy(autoResume = it.autoResume - jobId) }
+        store.updateConfig {
+            it.copy(autoResume = it.autoResume - jobId, stopReasons = it.stopReasons + (jobId to "⛔ נעצרה: $reason"))
+        }
     }
 
     internal fun reporter(jobId: String) = object : JobReporter {
@@ -438,6 +444,7 @@ class JobManager(
         // Its clock must not write the progress back after it is cleared.
         synchronized(clockLock) { runSegments.remove(jobId) }
         stop(jobId)
+        store.updateConfig { it.copy(stopReasons = it.stopReasons - jobId) }
         synchronized(clockLock) {
             store.clearProgress(jobId)
             _statuses.update { it - jobId }
