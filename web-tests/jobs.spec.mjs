@@ -832,7 +832,7 @@ test('the per-minute limit warns above 30 and at 0, never at 25 or 30', async ({
   await dialog.getByRole('button', { name: 'ביטול' }).click();
 });
 
-test('turns and bots: הודעות בכל תור shows in ordered mode; a bot alone or with בלי הורדה cannot be saved', async ({ page }) => {
+test('turns and bots: הודעות בכל תור shows in ordered mode; a bot alone cannot be saved, a bot with בלי הורדה can', async ({ page }) => {
   const acc = `acc-${uid()}`;
   const acc2 = `acc-${uid()}`;
   const accId = await addAccount(page.request, acc);
@@ -859,8 +859,10 @@ test('turns and bots: הודעות בכל תור shows in ordered mode; a bot al
     await expect(perTurn).toBeHidden();
     await dialog.getByRole('radio', { name: '📑 מסודר — שומר על הסדר של המקור' }).check();
     await dialog.getByRole('switch', { name: '📡 העתקה בלי הורדה (דרך סשן הייצוא)' }).check();
-    await expect(dialog.getByText('העתקה בלי הורדה לא עובדת עם בוטים — הסר את הבוט או כבה את "בלי הורדה"')).toBeVisible();
-    await expect(save).toBeDisabled();
+    // A bot helps a בלי הורדה job too: no note, and the job can be saved.
+    await expect(dialog.getByText('בלי הורדה לא עובדת עם בוטים')).toHaveCount(0);
+    await expect(dialog.getByText('חובה לצרף גם חשבון רגיל למשימה')).toHaveCount(0);
+    await expect(save).toBeEnabled();
     await dialog.getByRole('switch', { name: '📡 העתקה בלי הורדה (דרך סשן הייצוא)' }).uncheck();
     await perTurn.fill('5');
     await save.click();

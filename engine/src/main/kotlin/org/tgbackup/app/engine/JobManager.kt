@@ -268,7 +268,7 @@ class JobManager(
                     // Regular accounts first: the first one reads the source, and a bot cannot (see botRule).
                     val clients = current.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }
                     if (clients.isEmpty()) error("אף אחד מהחשבונות של המשימה לא מוגדר עם API ID")
-                    // A rule a restart cannot fix (bots only, or a bot with בלי הורדה) stops the job with its reason.
+                    // A rule a restart cannot fix (bots only) stops the job with its reason.
                     val rule = botRule(clients.map { it.account }, current.viaTakeout)
                     if (rule != null) {
                         log.error("[$label] נעצרה: $rule")

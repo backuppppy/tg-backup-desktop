@@ -498,9 +498,7 @@ function jobDialog(initial, state) {
     const bots = chosenAccounts.filter((a) => a.isBot);
     botNote.textContent = bots.length && bots.length === chosenAccounts.length
       ? 'חובה לצרף גם חשבון רגיל למשימה — בוט לבד לא יכול לקרוא את המקור'
-      : bots.length && takeout.input.checked
-        ? 'העתקה בלי הורדה לא עובדת עם בוטים — הסר את הבוט או כבה את "בלי הורדה"'
-        : '';
+      : '';
     botNote.hidden = !botNote.textContent;
     limitWarning.hidden = !limitWarns(limit.input.value);
     const all = chosen.has('ALL');
