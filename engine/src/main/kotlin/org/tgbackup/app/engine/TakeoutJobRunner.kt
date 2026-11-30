@@ -118,9 +118,10 @@ class TakeoutJobRunner(
             val dst = peers[bare(target.id)] ?: error("ערוץ היעד לא נמצא בסשן הייצוא של ${ac.tag}")
             Worker(ac, copier, src, dst)
         }
-        bots = helpingBots(workers[0].src.isNoForwards)
 
         try {
+            // Inside the try: a stop while waiting for a bot still closes the export sessions.
+            bots = helpingBots(workers[0].src.isNoForwards)
             if (job.startFromId > 0) {
                 store.saveProgress(job.id) { Progress(lastId = job.startFromId - 1, viaTakeout = true, sourceId = source.id).withTotalsOf(it) }
                 clearStartFrom()
@@ -480,11 +481,23 @@ class TakeoutJobRunner(
                 report.phase("ממתין לחיבור הבוט ${bot.tag}")
                 withTimeoutOrNull(BOT_READY_MS) { bot.awaitReady() }
             }
-            val sees = bot.isReady && bot.resolveChat(job.source).isSuccess && bot.resolveChat(job.target).isSuccess
+            if (!bot.isReady) {
+                log.warn("[$tag] הבוט ${bot.tag} לא התחבר תוך דקה — ממשיך בלעדיו")
+                return@filter false
+            }
+            val sees = botSees(bot, sourceChatId, job.source) && botSees(bot, targetChatId, job.target)
             if (!sees) log.warn("[$tag] הבוט ${bot.tag} לא רואה את המקור או היעד — ממשיך בלעדיו")
             sees
         }
     }
+
+    /**
+     * Whether [bot] can open the chat the regular account resolved to [chatId]: by that id first (the same chat, not
+     * whatever the text resolves to for a bot), then by the job's text [raw] (a public @username the bot can look up
+     * but has not seen by id yet).
+     */
+    private suspend fun botSees(bot: AccountClient, chatId: Long, raw: String): Boolean =
+        bot.resolveChat(chatId.toString()).getOrNull()?.id == chatId || bot.resolveChat(raw).getOrNull()?.id == chatId
 
     private fun newTurns() = TakeoutTurns(bots.size, job.messagesPerTurn)
 
