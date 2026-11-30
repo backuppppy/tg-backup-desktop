@@ -196,13 +196,13 @@ private fun wipeExceptLock(dataDir: Path) {
 }
 
 /**
- * Starts the downloaded update's installer with `/SILENT` through the shell: it asks for an administrator's consent
+ * Starts the downloaded update's installer with `/SILENT /RELAUNCH=1` (the installer opens the program again) through the shell: it asks for an administrator's consent
  * (UAC), which a plain process start cannot (the installer needs admin rights). False when it did not start (the
  * consent was refused, or Windows could not run it).
  */
 private fun startInstaller(installer: Path): Boolean {
     val result = Shell32.INSTANCE.ShellExecute(
-        null, "open", installer.toString(), "/SILENT", installer.parent.toString(), WinUser.SW_SHOWNORMAL,
+        null, "open", installer.toString(), "/SILENT /RELAUNCH=1", installer.parent.toString(), WinUser.SW_SHOWNORMAL,
     ).toLong()
     // ShellExecute's success is a value above 32.
     println(if (result > 32) "UPDATE_INSTALLER_STARTED" else "UPDATE_INSTALLER_FAIL $result")

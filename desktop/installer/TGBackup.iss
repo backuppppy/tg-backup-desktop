@@ -61,8 +61,9 @@ Name: "{autodesktop}\TG Backup"; Filename: "{app}\TGBackup.exe"; Tasks: desktopi
 
 [Run]
 Filename: "{app}\TGBackup.exe"; Description: "פתח את TG Backup"; Flags: postinstall nowait skipifsilent
-; After the update from inside the program (/SILENT) the program opens again by itself, as the user (not elevated).
-Filename: "{app}\TGBackup.exe"; Flags: nowait runasoriginaluser; Check: WizardSilent
+; After the update from inside the program (/SILENT /RELAUNCH=1) the program opens again by itself, as the user (not
+; elevated). Only then: a silent install by anyone else (CI, an admin's /VERYSILENT) does not start the program.
+Filename: "{app}\TGBackup.exe"; Flags: nowait runasoriginaluser; Check: IsRelaunch
 
 [UninstallRun]
 ; Gives the computer its sleep setting back if the program still held it; never stops the uninstall.
@@ -71,6 +72,11 @@ Filename: "{app}\TGBackup.exe"; Parameters: "--restore-power"; Flags: runhidden 
 [Code]
 const
   UninstallRoot = 'SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall';
+
+function IsRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 var
   OldCopyClosed: Boolean;
