@@ -879,3 +879,25 @@ test('turns and bots: הודעות בכל תור shows in ordered mode; a bot al
     await page.request.delete(`/api/accounts/${acc2Id}`);
   }
 });
+
+test('a job that stopped by itself shows its reason on the card, in red; a plain stop shows none', async ({ page }) => {
+  await fakeStream(page, {
+    accounts: [],
+    jobs: [job({ id: 's1', name: 'נעצרה' }), job({ id: 's2', name: 'עצורה' })],
+    statuses: {
+      s1: status({ phase: '⛔ נעצרה: הבוט X לא יכול לכתוב ביעד', lastId: 12 }),
+      s2: status({ phase: 'עצור', lastId: 3 }),
+    },
+  });
+  await page.goto('/#jobs');
+  const c1 = card(page, 'נעצרה');
+  await expect(c1.locator('.job-title')).toHaveText('⚪ נעצרה');
+  const reason = c1.locator('.phase');
+  await expect(reason).toHaveText('⛔ נעצרה: הבוט X לא יכול לכתוב ביעד');
+  await expect(reason).toHaveClass(/error-color/);
+  // In the place of the running phase: before the last handled message.
+  const order = await c1.evaluate((el) => [...el.querySelectorAll('.phase, .last-handled')].map((e) => e.classList[0]));
+  expect(order).toEqual(['phase', 'last-handled']);
+  await expect(c1.getByRole('button', { name: '▶ הפעל' })).toBeVisible();
+  await expect(card(page, 'עצורה').locator('.phase')).toHaveCount(0);
+});

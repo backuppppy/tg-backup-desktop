@@ -295,7 +295,9 @@ function jobCard(job, status, accounts, state) {
     note ? h('div', { class: 'small' }, note) : null,
     h('hr'),
     // As in Android: the phase opens the last message copied into the target, the last handled one the source's.
-    running ? maybeLink('phase', status.lastTargetLink, phaseText(status.phase), `${phaseText(status.phase)} · ההודעה האחרונה ביעד`) : null,
+    running ? maybeLink('phase', status.lastTargetLink, phaseText(status.phase), `${phaseText(status.phase)} · ההודעה האחרונה ביעד`)
+      // A run that stopped by itself keeps its reason on the card (e.g. a sender that cannot write in the target).
+      : String(status.phase ?? '').startsWith('⛔') ? h('div', { class: 'phase stopped error-color' }, status.phase) : null,
     (Number(status.lastId) || 0) > 0 ? h('div', { class: 'last-handled' }, 'הודעה אחרונה שטופלה מהמקור: ',
       h('bdi', {}, numberLink(status.lastLink, String(status.lastId)))) : null,
     h('div', { class: 'copied' }, 'הועתקו: ', h('bdi', {}, formatCount(status.copiedTotal)),
