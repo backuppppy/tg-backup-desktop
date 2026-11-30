@@ -4,7 +4,7 @@
 function Invoke-GradleRetry {
   param([string[]]$GradleArgs, [switch]$Quiet, [string]$LogFile)
   $good = 'Received status code (429|5[0-9][0-9])|Could not GET|Could not HEAD|Connection reset|Read timed out|connect timed out|Could not resolve all .*(dependencies|artifacts)'
-  $bad = 'Compilation error|e: file:|There were failing tests|Test.*FAILED'
+  $bad = 'Compilation error|e: file:|There were failing tests|Test > .* FAILED'
   $waits = @(30, 90)
   for ($attempt = 1; $attempt -le 3; $attempt++) {
     $buf = New-Object System.Collections.Generic.List[string]
