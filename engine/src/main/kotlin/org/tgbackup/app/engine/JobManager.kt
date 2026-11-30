@@ -271,9 +271,7 @@ class JobManager(
                     // A rule a restart cannot fix (bots only) stops the job with its reason.
                     val rule = botRule(clients.map { it.account }, current.viaTakeout)
                     if (rule != null) {
-                        log.error("[$label] נעצרה: $rule")
-                        stopReasons[jobId] = "⛔ נעצרה: $rule"
-                        store.updateConfig { it.copy(autoResume = it.autoResume - jobId) }
+                        stopFor(jobId, label, rule)
                         break
                     }
                     log.info("[$label] מתחיל…")
@@ -306,6 +304,10 @@ class JobManager(
                     }
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: SenderCannotPost) {
+                    // A restart cannot give the sender the right to post: the job stops with the reason.
+                    stopFor(jobId, label, e.reason)
+                    break
                 } catch (e: Throwable) {
                     SentryOnce.exception("job-crash|$jobId|${e::class.java.name}|${e.message}", e) { s -> s.setTag("job", label) }
                     log.error("[$label] ${e.message ?: e::class.simpleName} — מפעיל מחדש בעוד 15 שנ'")
@@ -317,6 +319,13 @@ class JobManager(
             clock.cancel()
             latestClock.cancel()
         }
+    }
+
+    /** The run stops by itself with [reason] on the card, and is not resumed at the next start of the app. */
+    private fun stopFor(jobId: String, label: String, reason: String) {
+        log.error("[$label] נעצרה: $reason")
+        stopReasons[jobId] = "⛔ נעצרה: $reason"
+        store.updateConfig { it.copy(autoResume = it.autoResume - jobId) }
     }
 
     internal fun reporter(jobId: String) = object : JobReporter {
