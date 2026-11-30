@@ -13,7 +13,28 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew
-      - run: ./gradlew test -PtgbBuild=${{ github.run_number }}
+      - name: Tests (all projects)
+        run: |
+          # Retry a Gradle run (up to 3 attempts, waits 30 s then 90 s) only when a dependency server answered 429/5xx or the
+          # network failed; a compile error or a failing test fails at once. GRADLE_RETRY_WAIT_TEST shortens the waits for local tests.
+          gradle_retry() {
+            local attempt=1 rc log
+            local -a waits=(30 90)
+            log=$(mktemp)
+            while true; do
+              rc=0
+              "$@" 2>&1 | tee "$log" || rc=${PIPESTATUS[0]}
+              if [ "$rc" -eq 0 ]; then return 0; fi
+              if [ "$attempt" -ge 3 ] || ! grep -Eq 'Received status code (429|5[0-9][0-9])|Could not GET|Could not HEAD|Connection reset|Read timed out|connect timed out|Could not resolve all .*(dependencies|artifacts)' "$log" || grep -Eq 'Compilation error|e: file:|There were failing tests|Test.*FAILED' "$log"; then
+                return "$rc"
+              fi
+              local wait="${GRADLE_RETRY_WAIT_TEST:-${waits[$((attempt - 1))]}}"
+              echo "::warning::Gradle failed on a dependency server or network error (attempt $attempt of 3); retrying in $wait s"
+              sleep "$wait"
+              attempt=$((attempt + 1))
+            done
+          }
+          gradle_retry ./gradlew test -PtgbBuild=${{ github.run_number }}
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -48,6 +69,35 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Gradle retry helper
+        shell: pwsh
+        run: |
+          @'
+          # Retry a Gradle run (up to 3 attempts, waits 30 s then 90 s) only when a dependency server answered 429/5xx or the
+          # network failed; a compile error or a failing test fails at once. Leaves the last attempt's output in $global:GradleOut
+          # and its exit code in $global:GradleCode. GRADLE_RETRY_WAIT_TEST shortens the waits for local tests.
+          function Invoke-GradleRetry {
+            param([string[]]$GradleArgs, [switch]$Quiet, [string]$LogFile)
+            $good = 'Received status code (429|5[0-9][0-9])|Could not GET|Could not HEAD|Connection reset|Read timed out|connect timed out|Could not resolve all .*(dependencies|artifacts)'
+            $bad = 'Compilation error|e: file:|There were failing tests|Test.*FAILED'
+            $waits = @(30, 90)
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              $buf = New-Object System.Collections.Generic.List[string]
+              $show = { $s = "$_"; $buf.Add($s); if (-not $Quiet) { Write-Host $s } }
+              if ($LogFile) { & ./gradlew.bat @GradleArgs 2>&1 | Tee-Object -FilePath $LogFile | ForEach-Object $show }
+              else { & ./gradlew.bat @GradleArgs 2>&1 | ForEach-Object $show }
+              $global:GradleCode = $LASTEXITCODE
+              $global:GradleOut = ($buf -join "`n") + "`n"
+              if ($global:GradleCode -eq 0) { return }
+              $isBusy = $global:GradleOut | Select-String -CaseSensitive -Pattern $good -Quiet
+              $isReal = $global:GradleOut | Select-String -CaseSensitive -Pattern $bad -Quiet
+              if ($attempt -ge 3 -or -not $isBusy -or $isReal) { return }
+              $wait = if ($env:GRADLE_RETRY_WAIT_TEST) { [int]$env:GRADLE_RETRY_WAIT_TEST } else { $waits[$attempt - 1] }
+              Write-Host "::warning::Gradle failed on a dependency server or network error (attempt $attempt of 3); retrying in $wait s"
+              Start-Sleep -Seconds $wait
+            }
+          }
+          '@ | Set-Content -Path "$env:RUNNER_TEMP\gradle-retry.ps1" -Encoding utf8
       - name: Create data dir
         shell: pwsh
         env:
@@ -57,7 +107,10 @@ jobs:
         shell: pwsh
         env:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
-        run: ./gradlew.bat test -PtgbBuild=${{ github.run_number }}
+        run: |
+          . "$env:RUNNER_TEMP\gradle-retry.ps1"
+          Invoke-GradleRetry 'test', '-PtgbBuild=${{ github.run_number }}'
+          exit $global:GradleCode
       - name: TDLib probe without NativeTmp (Hebrew TEMP, evidence only)
         shell: pwsh
         env:
@@ -66,8 +119,10 @@ jobs:
         run: |
           # Records whether the library itself can load its DLLs from a Hebrew java.io.tmpdir.
           # The result is printed, not asserted: the program never runs this way.
-          $out = ./gradlew.bat :desktop:tdlibSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
-          $code = $LASTEXITCODE
+          . "$env:RUNNER_TEMP\gradle-retry.ps1"
+          Invoke-GradleRetry ':desktop:tdlibSmoke', '-PtgbBuild=${{ github.run_number }}' -Quiet
+          $out = $global:GradleOut
+          $code = $global:GradleCode
           $out -split "`n" | Select-String -Pattern 'TDLIB_|JAVA_TMPDIR|Exception|UnsatisfiedLink|Caused by' |
             Select-Object -First 20 | ForEach-Object { Write-Host "HEBREW_TMP_PROBE_LINE $($_.Line.Trim())" }
           Write-Host "HEBREW_TMP_PROBE exit=$code"
@@ -78,9 +133,10 @@ jobs:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
         run: |
           # Same Hebrew LOCALAPPDATA and TEMP; the program must move java.io.tmpdir to ASCII by itself.
-          $out = ./gradlew.bat :desktop:tdlibSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Host $out
+          . "$env:RUNNER_TEMP\gradle-retry.ps1"
+          Invoke-GradleRetry ':desktop:tdlibSmoke', '-PtgbBuild=${{ github.run_number }}'
+          $out = $global:GradleOut
+          $code = $global:GradleCode
           if ($code -ne 0) { exit $code }
           $line = ($out -split "`n" | Select-String -Pattern '^NATIVE_TMP ' | Select-Object -First 1).Line
           if (-not $line) { Write-Error "NATIVE_TMP not printed"; exit 1 }
@@ -97,9 +153,10 @@ jobs:
           TGB_TEST_LOCALAPPDATA: ${{ runner.temp }}\תיקייה עם רווח
         run: |
           # The real DesktopApp with a dummy account: TDLib must start through the engine under a Hebrew path.
-          $out = ./gradlew.bat :desktop:engineSmoke -PtgbBuild=${{ github.run_number }} 2>&1 | Out-String
-          $code = $LASTEXITCODE
-          Write-Host $out
+          . "$env:RUNNER_TEMP\gradle-retry.ps1"
+          Invoke-GradleRetry ':desktop:engineSmoke', '-PtgbBuild=${{ github.run_number }}'
+          $out = $global:GradleOut
+          $code = $global:GradleCode
           if ($code -ne 0) { exit $code }
           if (-not ($out -match 'ENGINE_OK ')) { Write-Error "ENGINE_OK not printed"; exit 1 }
           if (-not ($out -match 'NATIVE_TMP_RELAUNCH ')) { Write-Error "expected a relaunch with an ASCII TEMP"; exit 1 }
@@ -122,6 +179,35 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Gradle retry helper
+        shell: pwsh
+        run: |
+          @'
+          # Retry a Gradle run (up to 3 attempts, waits 30 s then 90 s) only when a dependency server answered 429/5xx or the
+          # network failed; a compile error or a failing test fails at once. Leaves the last attempt's output in $global:GradleOut
+          # and its exit code in $global:GradleCode. GRADLE_RETRY_WAIT_TEST shortens the waits for local tests.
+          function Invoke-GradleRetry {
+            param([string[]]$GradleArgs, [switch]$Quiet, [string]$LogFile)
+            $good = 'Received status code (429|5[0-9][0-9])|Could not GET|Could not HEAD|Connection reset|Read timed out|connect timed out|Could not resolve all .*(dependencies|artifacts)'
+            $bad = 'Compilation error|e: file:|There were failing tests|Test.*FAILED'
+            $waits = @(30, 90)
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              $buf = New-Object System.Collections.Generic.List[string]
+              $show = { $s = "$_"; $buf.Add($s); if (-not $Quiet) { Write-Host $s } }
+              if ($LogFile) { & ./gradlew.bat @GradleArgs 2>&1 | Tee-Object -FilePath $LogFile | ForEach-Object $show }
+              else { & ./gradlew.bat @GradleArgs 2>&1 | ForEach-Object $show }
+              $global:GradleCode = $LASTEXITCODE
+              $global:GradleOut = ($buf -join "`n") + "`n"
+              if ($global:GradleCode -eq 0) { return }
+              $isBusy = $global:GradleOut | Select-String -CaseSensitive -Pattern $good -Quiet
+              $isReal = $global:GradleOut | Select-String -CaseSensitive -Pattern $bad -Quiet
+              if ($attempt -ge 3 -or -not $isBusy -or $isReal) { return }
+              $wait = if ($env:GRADLE_RETRY_WAIT_TEST) { [int]$env:GRADLE_RETRY_WAIT_TEST } else { $waits[$attempt - 1] }
+              Write-Host "::warning::Gradle failed on a dependency server or network error (attempt $attempt of 3); retrying in $wait s"
+              Start-Sleep -Seconds $wait
+            }
+          }
+          '@ | Set-Content -Path "$env:RUNNER_TEMP\gradle-retry.ps1" -Encoding utf8
       - name: Probe runner (Inno Setup, WebView2 runtime)
         shell: pwsh
         run: |
@@ -149,8 +235,9 @@ jobs:
       - name: Build installer
         shell: pwsh
         run: |
-          ./gradlew.bat ":desktop:package${{ matrix.task }}" "-PtgbBuild=${{ github.run_number }}" | Tee-Object -FilePath "${{ runner.temp }}\package.log"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          . "$env:RUNNER_TEMP\gradle-retry.ps1"
+          Invoke-GradleRetry ":desktop:package${{ matrix.task }}", "-PtgbBuild=${{ github.run_number }}" -LogFile "${{ runner.temp }}\package.log"
+          if ($global:GradleCode -ne 0) { exit $global:GradleCode }
           # TGBackup.iss prints INNO_LANGUAGE he|en: the installer's own messages must be Hebrew.
           $lang = Select-String -Path "${{ runner.temp }}\package.log" -Pattern 'INNO_LANGUAGE (\w+)' | Select-Object -First 1
           if (-not $lang) { Write-Error "INNO_LANGUAGE not printed by the installer build"; exit 1 }
