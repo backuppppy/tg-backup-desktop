@@ -62,39 +62,46 @@ class ServiceMessageExportTest {
         assertEquals(10, service.replyToMsgId)
         assertEquals(Peer_.fromUser(777), service.fromId)
 
-        ExportTimeZone.zone = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
+        val previousZone = ExportTimeZone.zone
         val dir = kotlin.io.path.createTempDirectory().toFile()
-        val settings = Settings()
-        settings.path = dir.absolutePath + "/"
-        settings.format = Format.HtmlAndJson
-        settings.singlePeer = MTPDinputPeerChannel(123, 456)
-        settings.types = Settings.Type.AnyChatsMask
-        val writer = CreateWriter(settings.format, noThumbs)
-        check(writer.start(settings, Environment(), Stats()).isSuccess())
-        val dialog = DialogInfo().apply {
-            type = DialogInfo.Type.PublicSupergroup
-            name = "Group"
-            peerId = Peer_.fromChannel(123)
+        try {
+            ExportTimeZone.zone = java.util.TimeZone.getTimeZone("Asia/Jerusalem")
+            val settings = Settings()
+            settings.path = dir.absolutePath + "/"
+            settings.format = Format.HtmlAndJson
+            settings.singlePeer = MTPDinputPeerChannel(123, 456)
+            settings.types = Settings.Type.AnyChatsMask
+            val writer = CreateWriter(settings.format, noThumbs)
+            check(writer.start(settings, Environment(), Stats()).isSuccess())
+            val dialog = DialogInfo().apply {
+                type = DialogInfo.Type.PublicSupergroup
+                name = "Group"
+                peerId = Peer_.fromChannel(123)
+            }
+            check(writer.writeDialogsStart(DialogsInfo().apply { chats.add(dialog) }).isSuccess())
+            check(writer.writeDialogStart(dialog).isSuccess())
+            check(writer.writeDialogSlice(slice).isSuccess())
+            check(writer.writeDialogEnd().isSuccess())
+            check(writer.writeDialogsEnd().isSuccess())
+            check(writer.finish().isSuccess())
+
+            val html = java.io.File(dir, "messages.html").readText()
+            assertTrue(html.contains("John Preston pinned "), html)
+            assertTrue(html.contains("#go_to_message10\""), html)
+            assertTrue(html.contains(">this message</a>"), html)
+            assertTrue(html.contains("id=\"message11\""), html)
+
+            val json = java.io.File(dir, "result.json").readText()
+            assertTrue(json.contains("\"id\": 11,"), json)
+            val pinned = json.substringAfter("\"id\": 11,")
+            assertTrue(pinned.contains("\"type\": \"service\""), json)
+            assertTrue(pinned.contains("\"actor\": \"John Preston\""), json)
+            assertTrue(pinned.contains("\"actor_id\": \"user777\""), json)
+            assertTrue(pinned.contains("\"action\": \"pin_message\""), json)
+            assertTrue(pinned.contains("\"message_id\": 10"), json)
+        } finally {
+            ExportTimeZone.zone = previousZone
+            dir.deleteRecursively()
         }
-        check(writer.writeDialogsStart(DialogsInfo().apply { chats.add(dialog) }).isSuccess())
-        check(writer.writeDialogStart(dialog).isSuccess())
-        check(writer.writeDialogSlice(slice).isSuccess())
-        check(writer.writeDialogEnd().isSuccess())
-        check(writer.writeDialogsEnd().isSuccess())
-        check(writer.finish().isSuccess())
-
-        val html = java.io.File(dir, "messages.html").readText()
-        assertTrue(html.contains("John Preston pinned "), html)
-        assertTrue(html.contains("#go_to_message10\""), html)
-        assertTrue(html.contains(">this message</a>"), html)
-        assertTrue(html.contains("id=\"message11\""), html)
-
-        val json = java.io.File(dir, "result.json").readText()
-        val pinned = json.substringAfter("\"id\": 11,")
-        assertTrue(pinned.contains("\"type\": \"service\""), json)
-        assertTrue(pinned.contains("\"actor\": \"John Preston\""), json)
-        assertTrue(pinned.contains("\"actor_id\": \"user777\""), json)
-        assertTrue(pinned.contains("\"action\": \"pin_message\""), json)
-        assertTrue(pinned.contains("\"message_id\": 10"), json)
     }
 }
