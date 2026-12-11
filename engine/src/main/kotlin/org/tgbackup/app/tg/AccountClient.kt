@@ -26,6 +26,7 @@ import dev.g000sha256.tdl.dto.UpdateConnectionState
 import dev.g000sha256.tdl.dto.UpdateChatHasProtectedContent
 import dev.g000sha256.tdl.dto.UpdateMessageSendFailed
 import dev.g000sha256.tdl.dto.UpdateMessageSendSucceeded
+import dev.g000sha256.tdl.dto.UpdateNewMessage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -48,6 +49,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.tgbackup.app.BuildConfig
 import org.tgbackup.app.data.Account
 import org.tgbackup.app.engine.LogBus
+import org.tgbackup.app.engine.ScanResult
+import org.tgbackup.app.engine.probeLatest
+import org.tgbackup.app.engine.scanForward
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.hours
@@ -100,6 +104,9 @@ class AccountClient(
     private val earlySends = ConcurrentHashMap<Long, SendOutcome>()
     private val chatCache = ConcurrentHashMap<String, Chat>()
 
+    /** The newest server id seen in live updates, per chat (a bot's chat has no last message, so this helps find it). */
+    private val maxSeen = ConcurrentHashMap<Long, Long>()
+
     private val _protectionNotices = MutableSharedFlow<ProtectionNotice>(extraBufferCapacity = 64)
 
     /** Every change of a chat's forwarding protection, as TDLib reports it (a running job follows its source's). */
@@ -119,6 +126,9 @@ class AccountClient(
                     is UpdateConnectionState -> connection.record(connectionLabel(update.state))
                     is UpdateChatHasProtectedContent ->
                         _protectionNotices.tryEmit(ProtectionNotice(update.chatId, update.hasProtectedContent))
+                    is UpdateNewMessage -> if (update.message.sendingState == null) {
+                        maxSeen.merge(update.message.chatId, update.message.id.serverId(), ::maxOf)
+                    }
                     is UpdateMessageSendSucceeded -> completeSend(update.oldMessageId, SendOutcome.Sent(update.message.id))
                     is UpdateMessageSendFailed -> completeSend(
                         update.oldMessageId,
@@ -355,29 +365,59 @@ class AccountClient(
     }
 
     /**
-     * The source's newest server id. TDLib keeps the chat's last message current from updates, so this is read from
-     * memory; only when it has none is one history page asked from the server.
+     * The first existing server id after [after], up to [latest]. An account reads one history page starting just after
+     * [after] (asked twice when TDLib first answers empty); a bot cannot read history, so it reads widening id windows.
      */
-    suspend fun latestServerId(chatId: Long): Long? {
+    suspend fun nextServerIdAfter(chatId: Long, after: Long, latest: Long): ScanResult {
+        if (account.isBot) {
+            return scanForward(after, latest, read = { r -> messagesByIds(chatId, r).getOrNull()?.map { it.id.serverId() } })
+        }
+        var ids: List<Long> = emptyList()
+        for (attempt in 0 until 2) {
+            ids = when (val r = client.getChatHistory(chatId, (after + 1) shl 20, -10, 11, false)) {
+                is TdlResult.Success -> r.result.messages.filterNotNull().map { it.id.serverId() }
+                is TdlResult.Failure -> return ScanResult.Failed
+            }
+            if (ids.isNotEmpty()) break
+        }
+        // With a negative offset TDLib also returns older messages from before the start point: only newer ones count.
+        val next = ids.filter { it > after }.minOrNull() ?: return ScanResult.NoneUpTo
+        return if (next <= latest) ScanResult.Found(next) else ScanResult.NoneUpTo
+    }
+
+    /**
+     * The source's newest server id. TDLib keeps the chat's last message current from updates, so this is read from
+     * memory; only when it has none is one history page asked from the server. A bot's chat never has a last message
+     * and a bot cannot read history: it probes id windows upward from [floor] and takes the newest id seen live.
+     */
+    suspend fun latestServerId(chatId: Long, floor: Long = 0): Long? {
+        if (account.isBot) {
+            val probed = probeLatest(floor, read = { r -> messagesByIds(chatId, r).getOrNull()?.map { it.id.serverId() } })
+            return maxOf(probed ?: 0, maxSeen[chatId] ?: 0).takeIf { it > 0 }
+        }
         client.getChat(chatId).getOrNull()?.lastMessage?.let { return it.id.serverId() }
         val r = client.getChatHistory(chatId, 0, 0, 1, false).getOrNull() ?: return null
         return r.messages.filterNotNull().maxOfOrNull { it.id.serverId() } ?: 0L
     }
 
     /**
-     * The messages with these server ids, oldest first, in one request per 100 ids (getMessages): a job knows which
+     * The messages with these server ids, oldest first, in one request per 100 ids (getMessages, asked in parallel): a job knows which
      * ids it holds, so it never browses history (that costs Telegram many requests and FLOOD_WAITs). A deleted id is
      * simply missing from the result.
      */
-    suspend fun messagesByIds(chatId: Long, serverIds: LongRange): Result<List<Message>> {
+    suspend fun messagesByIds(chatId: Long, serverIds: LongRange): Result<List<Message>> = coroutineScope {
+        // The chunks are asked in parallel; the first failure (in chunk order) fails the whole read, as before.
+        val results = serverIds.chunked(100).map { chunk ->
+            async { client.getMessages(chatId, LongArray(chunk.size) { chunk[it] shl 20 }) }
+        }.map { it.await() }
         val out = ArrayList<Message>()
-        for (chunk in serverIds.chunked(100)) {
-            when (val r = client.getMessages(chatId, LongArray(chunk.size) { chunk[it] shl 20 })) {
+        for (r in results) {
+            when (r) {
                 is TdlResult.Success -> out += r.result.messages.filterNotNull()
-                is TdlResult.Failure -> return Result.failure(RuntimeException("${r.code}: ${r.message}"))
+                is TdlResult.Failure -> return@coroutineScope Result.failure(RuntimeException("${r.code}: ${r.message}"))
             }
         }
-        return Result.success(out.distinctBy { it.id }.sortedBy { it.id })
+        Result.success(out.distinctBy { it.id }.sortedBy { it.id })
     }
 
     // ── Sending ──────────────────────────────────────────────────────────────
