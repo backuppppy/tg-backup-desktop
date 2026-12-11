@@ -715,4 +715,14 @@ class JobManagerTest {
 
         assertTrue(store.config.value.stopReasons.isEmpty())
     }
+
+    // I1: while a job runs, its bot reports the latest id itself; the card refresh does not probe with it as well
+    // (two probes at once are what got 429s).
+    @Test
+    fun theRefreshDoesNotProbeWithABotWhileTheJobRuns() {
+        assertFalse(refreshMayRead(jobRunning = true, isBot = true))
+        assertTrue(refreshMayRead(jobRunning = false, isBot = true))
+        assertTrue(refreshMayRead(jobRunning = true, isBot = false))
+        assertTrue(refreshMayRead(jobRunning = false, isBot = false))
+    }
 }

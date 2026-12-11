@@ -51,7 +51,9 @@ import org.tgbackup.app.data.Account
 import org.tgbackup.app.engine.LogBus
 import org.tgbackup.app.engine.ScanResult
 import org.tgbackup.app.engine.pickNextAfter
-import org.tgbackup.app.engine.probeLatest
+import org.tgbackup.app.engine.Probe
+import org.tgbackup.app.engine.isServerMessageId
+import org.tgbackup.app.engine.probeLatestOutcome
 import org.tgbackup.app.engine.scanForward
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -127,8 +129,12 @@ class AccountClient(
                     is UpdateConnectionState -> connection.record(connectionLabel(update.state))
                     is UpdateChatHasProtectedContent ->
                         _protectionNotices.tryEmit(ProtectionNotice(update.chatId, update.hasProtectedContent))
-                    is UpdateNewMessage -> if (update.message.sendingState == null) {
-                        maxSeen.merge(update.message.chatId, update.message.id.serverId(), ::maxOf)
+                    // Only a message with a real server id: one being sent, a scheduled one or a local one has
+                    // other low bits, and its "server id" may be past the source's newest message.
+                    is UpdateNewMessage -> update.message.let { m ->
+                        if (m.sendingState == null && m.schedulingState == null && isServerMessageId(m.id)) {
+                            maxSeen.merge(m.chatId, m.id.serverId(), ::maxOf)
+                        }
                     }
                     is UpdateMessageSendSucceeded -> completeSend(update.oldMessageId, SendOutcome.Sent(update.message.id))
                     is UpdateMessageSendFailed -> completeSend(
@@ -413,14 +419,24 @@ class AccountClient(
         /** A bot only: false = a 429 ends a read at once (a caller under its own short timeout). */
         waitFlood: Boolean = true,
     ): Long? {
-        if (account.isBot) {
-            val probed = probeLatest(floor, read = { r -> botReadIds(chatId, r, waitFlood) }, maxReads = maxReads)
-            return maxOf(probed ?: 0, maxSeen[chatId] ?: 0).takeIf { it > 0 }
-        }
+        if (account.isBot) return botLatest(chatId, floor, maxReads, waitFlood).latest
         client.getChat(chatId).getOrNull()?.lastMessage?.let { return it.id.serverId() }
         val r = client.getChatHistory(chatId, 0, 0, 1, false).getOrNull() ?: return null
         return r.messages.filterNotNull().maxOfOrNull { it.id.serverId() } ?: 0L
     }
+
+    /**
+     * A bot's probe for the source's newest server id (see probeLatest), with the newest id seen live: [Probe.latest] is
+     * null when nothing was seen, and [Probe.readFailed] tells a failed read (429, timeout, error) from "read and saw
+     * nothing".
+     */
+    suspend fun botLatest(chatId: Long, floor: Long = 0, maxReads: Int = 200, waitFlood: Boolean = true): Probe {
+        val p = probeLatestOutcome(floor, read = { r -> botReadIds(chatId, r, waitFlood) }, maxReads = maxReads)
+        return p.copy(latest = maxOf(p.latest ?: 0, maxSeen[chatId] ?: 0).takeIf { it > 0 })
+    }
+
+    /** The newest server id of [chatId] seen in live updates, 0 when none. */
+    fun newestSeenLive(chatId: Long): Long = maxSeen[chatId] ?: 0
 
     /**
      * The messages with these server ids, oldest first, in one request per 100 ids (getMessages, asked one after another:

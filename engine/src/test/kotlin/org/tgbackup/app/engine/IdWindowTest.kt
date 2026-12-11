@@ -185,4 +185,44 @@ class IdWindowTest {
         assertEquals(ScanResult.Failed, scanForward(0, 100000, h.read, onWindowEmpty = { beforeFail += it }))
         assertEquals(h.ranges.take(2).map { it.last }, beforeFail)
     }
+
+    // C1: the history answer of a regular account left out 758273-4 and gave 758275. The jump lands ORDERED_WINDOW ids
+    // early, so the next window (read by number) covers the ids the history may have left out.
+    @Test
+    fun afterEmptyWindowLandsAMarginBeforeTheFoundId() {
+        assertEquals(758275L - 1 - 50, afterEmptyWindow(5000, 1_008_287, ScanResult.Found(758275), margin = 50))
+        // Never back below the window already read.
+        assertEquals(5000L, afterEmptyWindow(5000, 1_008_287, ScanResult.Found(5020), margin = 50))
+        // The next window then holds the ids just below the found one.
+        val last = afterEmptyWindow(5000, 1_008_287, ScanResult.Found(758275), margin = 50)
+        val next = idWindow(last, 1_008_287, 50)
+        assertTrue(758273L in next && 758274L in next, "window: $next")
+        // Nothing found / failed: unchanged.
+        assertEquals(1_008_287L, afterEmptyWindow(5000, 1_008_287, ScanResult.NoneUpTo, margin = 50))
+        assertEquals(5000L, afterEmptyWindow(5000, 1_008_287, ScanResult.Failed, margin = 50))
+    }
+
+    // I1: a failed read must be told from "read and saw nothing" (a bot leaves only on the second).
+    @Test
+    fun probeOutcomeTellsAFailedReadFromNothingSeen() = runBlocking {
+        val nothing = probeLatestOutcome(0, FakeReader(emptySet()).read, maxId = 100_000)
+        assertEquals(Probe(null, false), nothing)
+        val failed = probeLatestOutcome(0, FakeReader((1L..1000L).toSet(), failOn = 1).read, maxId = 100_000)
+        assertEquals(Probe(null, true), failed)
+        // A failure after something was seen still reports the failure, with what was seen.
+        val partly = probeLatestOutcome(0, FakeReader((1L..100_000L).toSet(), failOn = 3).read)
+        assertTrue(partly.readFailed && partly.latest != null, "probe: $partly")
+        // Running out of reads is no failure.
+        val sparse = probeLatestOutcome(0, FakeReader((150L..1_000_000L step 150).toSet()).read)
+        assertEquals(false, sparse.readFailed)
+        assertEquals(probeLatest(0, FakeReader((1L..1000L).toSet()).read), probeLatestOutcome(0, FakeReader((1L..1000L).toSet()).read).latest)
+    }
+
+    // I3: only a message that has its server id counts as seen (a pending, scheduled or local one does not).
+    @Test
+    fun onlyServerMessageIdsCountAsSeen() {
+        assertTrue(isServerMessageId(758275L shl 20))
+        assertEquals(false, isServerMessageId((758275L shl 20) + 1))
+        assertEquals(false, isServerMessageId((758275L shl 20) or 0x40000))
+    }
 }

@@ -12,6 +12,12 @@ fun tdlibIds(serverIds: LongRange): LongArray = LongArray((serverIds.last - serv
     (serverIds.first + it) shl 20
 }
 
+/**
+ * Whether a TDLib message id is a server message's (its low 20 bits are 0). A message still being sent, a scheduled one
+ * or a local one has other bits set, and its "server id" is not a real message number.
+ */
+fun isServerMessageId(tdlibId: Long): Boolean = (tdlibId and 0xFFFFF) == 0L
+
 /** Fast mode's slice per account in a wave: the per-minute limit (1..100); 0 (no limit) gives 25. */
 fun sliceSize(limit: Int): Int = if (limit <= 0) DEFAULT_SLICE else limit.coerceAtMost(MAX_SLICE)
 
@@ -42,12 +48,17 @@ internal fun pickNextAfter(after: Long, latest: Long, ids: List<Long>): ScanResu
 }
 
 /**
- * Where the position goes after an id window that ended at [windowEnd] held no message: to just before the next existing
- * message ([next] found past the window), to [latest] when nothing exists up to it, else (a failed search) to the
- * window's end as before. A failure never jumps.
+ * Where the position goes after an id window that ended at [windowEnd] held no message: to [margin] ids before the next
+ * existing message ([next] found past the window; never back below the window's end), to [latest] when nothing exists
+ * up to it, else (a failed search) to the window's end as before. A failure never jumps.
+ *
+ * [margin]: a regular account finds the next message in one history page, and that page has been seen to leave out
+ * ids just below the one it returns (758275 came back while 758273-4 existed). Landing [margin] ids early makes the
+ * next window read those ids by number, so an id the history left out is still read. A bot's search reads every id by
+ * number, so its margin is 0.
  */
-internal fun afterEmptyWindow(windowEnd: Long, latest: Long, next: ScanResult): Long = when (next) {
-    is ScanResult.Found -> if (next.id > windowEnd) next.id - 1 else windowEnd
+internal fun afterEmptyWindow(windowEnd: Long, latest: Long, next: ScanResult, margin: Int = 0): Long = when (next) {
+    is ScanResult.Found -> if (next.id > windowEnd) maxOf(windowEnd, next.id - 1 - margin) else windowEnd
     ScanResult.NoneUpTo -> maxOf(latest, windowEnd)
     ScanResult.Failed -> windowEnd
 }
@@ -96,18 +107,35 @@ suspend fun probeLatest(
     step: Int = 100,
     maxId: Long = Int.MAX_VALUE.toLong(),
     maxReads: Int = 200,
-): Long? {
+): Long? = probeLatestOutcome(floor, read, step, maxId, maxReads).latest
+
+/**
+ * What [probeLatestOutcome] found: [latest] as [probeLatest] returns it, and [readFailed] = a read failed on the way (a
+ * 429, a timeout, an error). With nothing seen, [readFailed] tells "could not read" from "read and saw nothing".
+ * Running out of reads is not a failure: every read it made was answered.
+ */
+data class Probe(val latest: Long?, val readFailed: Boolean)
+
+/** [probeLatest], also telling whether a read failed (see [Probe]). */
+suspend fun probeLatestOutcome(
+    floor: Long,
+    read: suspend (LongRange) -> List<Long>?,
+    step: Int = 100,
+    maxId: Long = Int.MAX_VALUE.toLong(),
+    maxReads: Int = 200,
+): Probe {
     val fallback = if (floor > 0) floor else null
-    if (floor >= maxId) return fallback
+    if (floor >= maxId) return Probe(fallback, false)
     var seen: Long? = null
     var failed = false
+    var readFailed = false
     var reads = 0
     suspend fun nonEmptyAt(x: Long): Boolean {
         // Out of reads ends the search like a failed read: with what was seen.
         if (reads >= maxReads) { failed = true; return false }
         reads++
         val ids = read((x - step + 1)..x)
-        if (ids == null) { failed = true; return false }
+        if (ids == null) { failed = true; readFailed = true; return false }
         val top = ids.filter { it > floor }.maxOrNull() ?: return false
         if (seen == null || top > seen!!) seen = top
         return true
@@ -121,9 +149,9 @@ suspend fun probeLatest(
         while (true) {
             val x = minOf(base + mult, maxId)
             if (nonEmptyAt(x)) lastFull = x
-            else if (failed) return seen ?: fallback
+            else if (failed) return Probe(seen ?: fallback, readFailed)
             else if (lastFull >= 0) { empty = x; break }
-            if (x >= maxId) return seen ?: fallback
+            if (x >= maxId) return Probe(seen ?: fallback, readFailed)
             mult *= 2
         }
         var lo = lastFull
@@ -131,20 +159,20 @@ suspend fun probeLatest(
         while (hi - lo > step) {
             val mid = (lo + hi) / 2
             if (nonEmptyAt(mid)) lo = mid
-            else if (failed) return seen ?: fallback
+            else if (failed) return Probe(seen ?: fallback, readFailed)
             else hi = mid
         }
         // Look past the converged top for holes wider than one window.
-        val top = seen ?: return fallback
+        val top = seen ?: return Probe(fallback, readFailed)
         var crossed = false
         for (j in 1..GAP_CHECKS) {
             val x = minOf(top + (step.toLong() shl j), maxId)
             if (x <= top) break
             if (nonEmptyAt(x)) { crossed = true; break }
-            if (failed) return seen ?: fallback
+            if (failed) return Probe(seen ?: fallback, readFailed)
             if (x >= maxId) break
         }
-        if (!crossed) return seen ?: fallback
+        if (!crossed) return Probe(seen ?: fallback, readFailed)
         base = seen!!
         lastFull = base
     }

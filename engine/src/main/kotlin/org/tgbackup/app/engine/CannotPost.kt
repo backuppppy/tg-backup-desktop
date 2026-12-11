@@ -35,11 +35,26 @@ class SenderCannotPost(val senderName: String, val isBot: Boolean) : Exception(r
     }
 }
 
-/** No bot of a bots-only job found the source or the target: the run stops with [reason] and does not restart. */
+/**
+ * No bot of a bots-only job found the source and the target and saw a message in the source: the run stops with
+ * [reason] and does not restart.
+ */
 class NoSenderSeesSource : Exception(REASON) {
     val reason: String get() = REASON
 
     private companion object {
-        const val REASON = "אף בוט לא מוצא את המקור או את היעד"
+        const val REASON = "אף בוט לא רואה את המקור או את היעד"
     }
 }
+
+private val INVITE_LINK = Regex("""(t\.me|telegram\.me|telegram\.dog)/(\+|joinchat/)""", RegexOption.IGNORE_CASE)
+
+/** Whether [raw] (a job's source or target as typed) is an invite link (t.me/+… or t.me/joinchat/…). */
+fun isInviteLink(raw: String): Boolean = INVITE_LINK.containsMatchIn(raw)
+
+/**
+ * The end of a bot's "cannot find the source or the target" line: a bot cannot join by an invite link, so when either
+ * one is such a link the line says what a bot needs instead. Empty otherwise.
+ */
+fun inviteLinkHint(source: String, target: String): String =
+    if (isInviteLink(source) || isInviteLink(target)) " — בוט צריך מספר ערוץ או @username, לא קישור הזמנה" else ""

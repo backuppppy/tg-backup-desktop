@@ -476,6 +476,7 @@ class JobManager(
         if (source.isBlank()) return null
         // A regular account first: it reads the newest id from memory; a bot has to probe for it.
         val ac = job.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }.firstOrNull { it.isReady } ?: return null
+        if (!refreshMayRead(isRunning(jobId), ac.account.isBot)) return null
         var chatId = 0L
         var chatTitle = ""
         val latest = try {
@@ -483,7 +484,7 @@ class JobManager(
                 val chat = ac.resolveChat(source).getOrNull() ?: return@withTimeoutOrNull null
                 chatId = chat.id
                 chatTitle = chat.title
-                ac.latestServerId(chat.id, floor = store.progress(jobId).let { maxOf(it.lastId, it.latestId) }, waitFlood = false)?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
+                ac.latestServerId(chat.id, floor = store.progress(jobId).let { maxOf(it.lastId, it.latestId) }, maxReads = 80, waitFlood = false)?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
             }
         } catch (e: CancellationException) {
             throw e
@@ -530,3 +531,10 @@ private const val MAX_TICKS_PER_SEGMENT = 2
 
 /** How many times a run tries to read its source's latest id at its start (every latestRetry). */
 private const val START_LATEST_TRIES = 6
+
+/**
+ * Whether refreshLatest may read the latest id with an account: not with a bot while the job runs. A bot has to probe
+ * for it (many reads), and the running job's own bot already reports it (JobReporter.latest); two probes at once are
+ * what got 429s.
+ */
+internal fun refreshMayRead(jobRunning: Boolean, isBot: Boolean): Boolean = !(jobRunning && isBot)

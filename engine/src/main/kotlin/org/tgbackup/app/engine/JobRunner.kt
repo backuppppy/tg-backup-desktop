@@ -142,6 +142,14 @@ class JobRunner(
         /** A bot that has not found the source and the target within this leaves the job. */
         const val BOT_RESOLVE_MS = 60_000L
 
+        /**
+         * A caught-up bot reads one window after its position every minute, and probes for the newest id in full only
+         * when that window holds a message, when a newer id was seen live, or at most this long after its last probe
+         * (a gap of more than one window after the position is found this way; the card refresh does not probe with a
+         * bot while the job runs).
+         */
+        const val BOT_FULL_PROBE_MS = 600_000L
+
         /** Finding one chat for one account longer than this is logged as slow (and reported once). */
         const val SLOW_RESOLVE_MS = 20_000L
 
@@ -219,7 +227,9 @@ class JobRunner(
 
     /**
      * The start's check of a bot: the source and the target, then at least one message in the source. Null when the
-     * bot leaves the job (logged); a request without an answer for [BOT_RESOLVE_MS] throws (the run restarts).
+     * bot leaves the job (logged): Telegram has no such chat for it, or it read the source and saw no message. A request
+     * without an answer for [BOT_RESOLVE_MS], or a read that failed (a 429, an error), is temporary: it throws and the
+     * run restarts.
      */
     private suspend fun botCheck(ac: AccountClient): Pair2? {
         // resolveChat answers a failure when Telegram has no such chat for the bot (not found, no access).
@@ -232,14 +242,24 @@ class JobRunner(
         val src = source.getOrNull()
         val dst = target?.getOrNull()
         if (src == null || dst == null) {
-            log.warn("[$tag · ${ac.tag}] הבוט לא מוצא את המקור או את היעד — יוצא מהמשימה")
+            log.warn("[$tag · ${ac.tag}] הבוט לא מוצא את המקור או את היעד — יוצא מהמשימה" + inviteLinkHint(job.source, job.target))
             return null
         }
         report.phase("בודק שהבוט ${ac.tag} רואה הודעות במקור")
-        // Any message seen is enough: a short probe that never waits out a 429 (that would outlast the minute).
-        val newest = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.latestServerId(src.id, 0, maxReads = 30, waitFlood = false) ?: 0L }
+        // Any message seen is enough. A known id first: one window of 100 ending at the saved newest id (or the
+        // position) is one read, where a probe from 0 took minutes.
+        val known = store.progress(job.id).let { maxOf(it.latestId, it.lastId) }
+        if (known > 0) {
+            val window = maxOf(1L, known - 99)..known
+            val seen = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.messagesByIds(src.id, window) }?.getOrNull()
+            if (!seen.isNullOrEmpty()) return Pair2(src, dst)
+        }
+        // A short probe that never waits out a 429 (that would outlast the minute).
+        val probe = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.botLatest(src.id, 0, maxReads = 30, waitFlood = false) }
             ?: error("הבוט ${ac.tag} לא קרא את המקור תוך דקה")
-        if (newest <= 0) {
+        if ((probe.latest ?: 0L) <= 0) {
+            // Only "read and saw nothing" leaves; a failed read (a 429, an error) is temporary.
+            if (probe.readFailed) error("הבוט ${ac.tag} לא הצליח לקרוא את המקור (שגיאה זמנית) — מנסה שוב")
             log.warn("[$tag · ${ac.tag}] הבוט לא רואה הודעות במקור — יוצא מהמשימה")
             return null
         }
@@ -297,14 +317,16 @@ class JobRunner(
         val src = chats[0].source.id
         val dst = chats[0].target.id
         var last = store.progress(job.id).lastId
+        // The saved newest id existed when it was read: the run reads up to it at once and looks for a newer one only
+        // once there (a bot's probe before the first copy took about 2.5 minutes).
+        var latest = maxOf(last, store.progress(job.id).latestId)
         report.position(last)
-        var latest = last
 
         while (true) {
             ensureActive()
             awaitNotPaused()
             if (last >= latest) {
-                latest = sender.latestServerId(src, floor = last)?.also { report.latest(it) } ?: latest
+                latest = maxOf(latest, newerLatest(sender, src, last)?.also { report.latest(it) } ?: latest)
                 if (last >= latest) {
                     report.phase("מעודכן — ממתין להודעות חדשות")
                     delay(60_000)
@@ -320,7 +342,7 @@ class JobRunner(
                 // search, instead of reading window after window). A failed search passes this window only.
                 last = ids.last
                 val next = if (ids.last < latest) findNext(sender, src, ids.last, latest) { last = it } else ScanResult.Failed
-                val jump = afterEmptyWindow(ids.last, latest, next)
+                val jump = afterEmptyWindow(ids.last, latest, next, jumpMargin(sender))
                 logJump(ids.first, ids.last, jump, latest, next)
                 // A failed search keeps the windows it passed (saved as it went).
                 last = maxOf(last, jump)
@@ -514,7 +536,14 @@ class JobRunner(
             var p = store.progress(job.id)
             report.position(p.lastId)
             if (p.waveEnd <= p.lastId) {
-                val latest = accounts[0].latestServerId(chats[0].source.id, floor = p.lastId)?.also { report.latest(it) }
+                // The saved newest id existed when it was read: waves open up to it without a new read; a newer one
+                // is looked for only once the position is there.
+                val known = maxOf(p.lastId, p.latestId)
+                val latest = if (known > p.lastId) {
+                    known
+                } else {
+                    newerLatest(accounts[0], chats[0].source.id, p.lastId)?.also { report.latest(it) }
+                }
                 if (latest == null) {
                     report.phase("שגיאת רשת — מנסה שוב")
                     delay(30_000)
@@ -526,12 +555,26 @@ class JobRunner(
                     continue
                 }
                 // Deleted ids ahead: the wave opens at the next existing message (a failed search opens it as before).
+                // A regular account first reads the first slice by id (one request): a message there opens the wave
+                // as it is, with no history read; only an empty slice is searched past.
                 val from = p.lastId
+                val size = sliceSize(job.perMinuteLimit)
+                val first = accounts[0]
+                val ahead = if (first.account.isBot) {
+                    null
+                } else {
+                    withTimeoutOrNull(READ_STUCK_MS) { first.messagesByIds(chats[0].source.id, idWindow(from, latest, size)) }?.getOrNull()
+                }
                 var scanned = from
-                val next = findNext(accounts[0], chats[0].source.id, from, latest) { scanned = it }
-                val jumpTo = maxOf(afterEmptyWindow(from, latest, next), scanned)
+                val next = if (!ahead.isNullOrEmpty()) {
+                    ScanResult.Failed // no jump: the wave opens at the position
+                } else {
+                    findNext(first, chats[0].source.id, from, latest) { scanned = it }
+                }
+                val landing = afterEmptyWindow(from, latest, next, jumpMargin(first))
+                val jumpTo = maxOf(landing, scanned)
                 if (jumpTo > from) {
-                    logJump(from + 1, from, afterEmptyWindow(from, latest, next), latest, next)
+                    logJump(from + 1, from, landing, latest, next)
                     store.saveProgress(job.id) { it.copy(lastId = jumpTo) }
                     report.position(jumpTo)
                     p = store.progress(job.id)
@@ -541,7 +584,6 @@ class JobRunner(
                         continue
                     }
                 }
-                val size = sliceSize(job.perMinuteLimit)
                 val ws = p.lastId + 1
                 val we = minOf(p.lastId + n * size, latest)
                 store.saveProgress(job.id) { it.copy(waveStart = ws, waveEnd = we, workerLast = emptyMap(), waveChunk = size) }
@@ -646,15 +688,48 @@ class JobRunner(
     }
 
     /**
+     * How many ids before the found message a jump lands (see afterEmptyWindow): a regular account's search is one
+     * history page, which may leave out ids just below the one it returns, so it lands [ORDERED_WINDOW] early and the
+     * next window reads those ids by number. A bot's search already read every id by number.
+     */
+    private fun jumpMargin(ac: AccountClient): Int = if (ac.account.isBot) 0 else ORDERED_WINDOW
+
+    /**
+     * When the position [last] reached the newest id known: a newer newest id, or [last] when there is none, or null
+     * when the read failed. A regular account reads it from memory. A bot first reads the one window after [last]
+     * (one request): only a message there, a newer id seen live, or [BOT_FULL_PROBE_MS] since its last probe makes it
+     * probe in full (from [last]).
+     */
+    private suspend fun newerLatest(ac: AccountClient, src: Long, last: Long): Long? {
+        if (!ac.account.isBot) return ac.latestServerId(src, floor = last)
+        val now = System.currentTimeMillis()
+        if (now - lastBotProbeAt < BOT_FULL_PROBE_MS && ac.newestSeenLive(src) <= last) {
+            val ahead = withTimeoutOrNull(READ_STUCK_MS) { ac.messagesByIds(src, (last + 1)..(last + 100)) }
+                ?.getOrNull() ?: return null
+            if (ahead.isEmpty()) return last
+        }
+        lastBotProbeAt = now
+        return ac.latestServerId(src, floor = last)
+    }
+
+    /** When a caught-up bot last probed for the newest id in full (see [newerLatest]); 0 = not yet in this run. */
+    private var lastBotProbeAt = 0L
+
+    /**
      * The log line of a jump over missing ids from [first] to [jump]: nothing when the search found no jump past
      * [readUpTo] (the ids already read).
      */
     private fun logJump(first: Long, readUpTo: Long, jump: Long, latest: Long, next: ScanResult) {
         if (jump <= readUpTo) return
-        if (next == ScanResult.NoneUpTo) {
-            log.info("[$tag] מספרים $first–$latest לא קיימים במקור — הגעתי לסוף, ממתין להודעות חדשות")
-        } else {
-            log.info("[$tag] מספרים $first–$jump לא קיימים במקור — קופץ להודעה ${jump + 1}")
+        when {
+            next == ScanResult.NoneUpTo ->
+                log.info("[$tag] מספרים $first–$latest לא קיימים במקור — הגעתי לסוף, ממתין להודעות חדשות")
+            next is ScanResult.Found && next.id > jump + 1 ->
+                log.info(
+                    "[$tag] מספרים $first–$jump לא קיימים במקור — ההודעה הבאה ${next.id}; " +
+                        "קורא לפי מספר מ-${jump + 1} כדי לא לפספס הודעות סמוכות",
+                )
+            else -> log.info("[$tag] מספרים $first–$jump לא קיימים במקור — קופץ להודעה ${jump + 1}")
         }
     }
 
