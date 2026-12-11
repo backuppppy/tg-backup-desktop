@@ -405,9 +405,16 @@ class AccountClient(
      * memory; only when it has none is one history page asked from the server. A bot's chat never has a last message
      * and a bot cannot read history: it probes id windows upward from [floor] and takes the newest id seen live.
      */
-    suspend fun latestServerId(chatId: Long, floor: Long = 0): Long? {
+    suspend fun latestServerId(
+        chatId: Long,
+        floor: Long = 0,
+        /** A bot only: the most id-window reads of its probe (see probeLatest). */
+        maxReads: Int = 200,
+        /** A bot only: false = a 429 ends a read at once (a caller under its own short timeout). */
+        waitFlood: Boolean = true,
+    ): Long? {
         if (account.isBot) {
-            val probed = probeLatest(floor, read = { r -> botReadIds(chatId, r) })
+            val probed = probeLatest(floor, read = { r -> botReadIds(chatId, r, waitFlood) }, maxReads = maxReads)
             return maxOf(probed ?: 0, maxSeen[chatId] ?: 0).takeIf { it > 0 }
         }
         client.getChat(chatId).getOrNull()?.lastMessage?.let { return it.id.serverId() }
@@ -438,15 +445,16 @@ class AccountClient(
      * A bot's id search read (scanForward and probeLatest): the server ids that exist in [serverIds], or null (Failed).
      * A 429/FLOOD answer is waited out (its seconds, at most [BOT_FLOOD_WAIT_MAX_S]) and the same range asked again, up
      * to [BOT_FLOOD_RETRIES] times; any other failure, or a read stuck past [BOT_READ_STUCK_MS], is null at once.
+     * Without [waitFlood] a 429 is null at once too.
      */
-    private suspend fun botReadIds(chatId: Long, serverIds: LongRange): List<Long>? {
+    private suspend fun botReadIds(chatId: Long, serverIds: LongRange, waitFlood: Boolean = true): List<Long>? {
         var retries = 0
         while (true) {
             val r = withTimeoutOrNull(BOT_READ_STUCK_MS) { messagesByIds(chatId, serverIds) } ?: return null
             r.getOrNull()?.let { list -> return list.map { it.id.serverId() } }
             val e = r.exceptionOrNull() as? ReadFailed ?: return null
             val wait = retryAfter(e.code, e.error)
-            if (wait <= 0 || retries >= BOT_FLOOD_RETRIES) return null
+            if (!waitFlood || wait <= 0 || retries >= BOT_FLOOD_RETRIES) return null
             retries++
             delay(minOf(wait, BOT_FLOOD_WAIT_MAX_S) * 1000L)
         }

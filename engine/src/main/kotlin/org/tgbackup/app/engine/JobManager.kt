@@ -483,7 +483,7 @@ class JobManager(
                 val chat = ac.resolveChat(source).getOrNull() ?: return@withTimeoutOrNull null
                 chatId = chat.id
                 chatTitle = chat.title
-                ac.latestServerId(chat.id, floor = store.progress(jobId).let { maxOf(it.lastId, it.latestId) })?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
+                ac.latestServerId(chat.id, floor = store.progress(jobId).let { maxOf(it.lastId, it.latestId) }, waitFlood = false)?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
             }
         } catch (e: CancellationException) {
             throw e

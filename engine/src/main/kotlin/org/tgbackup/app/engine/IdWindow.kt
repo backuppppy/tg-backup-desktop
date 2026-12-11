@@ -87,19 +87,25 @@ suspend fun scanForward(
  * highest id it held. Ends: every round raises the highest id seen, and [maxId] caps it.
  * Limit: a narrow island of ids far from these check points is not sure to be found; live updates and the check
  * every 10 minutes cover new messages.
- * Returns the highest id seen, else [floor] (null when 0). A failed [read] ends the search with what was seen.
+ * Returns the highest id seen, else [floor] (null when 0). A failed [read] ends the search with what was seen, and so
+ * does running out of [maxReads] reads in all (the checks past T included): a sparse channel keeps crossing "holes".
  */
 suspend fun probeLatest(
     floor: Long,
     read: suspend (LongRange) -> List<Long>?,
     step: Int = 100,
     maxId: Long = Int.MAX_VALUE.toLong(),
+    maxReads: Int = 200,
 ): Long? {
     val fallback = if (floor > 0) floor else null
     if (floor >= maxId) return fallback
     var seen: Long? = null
     var failed = false
+    var reads = 0
     suspend fun nonEmptyAt(x: Long): Boolean {
+        // Out of reads ends the search like a failed read: with what was seen.
+        if (reads >= maxReads) { failed = true; return false }
+        reads++
         val ids = read((x - step + 1)..x)
         if (ids == null) { failed = true; return false }
         val top = ids.filter { it > floor }.maxOrNull() ?: return false

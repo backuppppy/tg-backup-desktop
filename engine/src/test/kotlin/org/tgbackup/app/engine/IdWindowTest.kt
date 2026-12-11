@@ -101,12 +101,26 @@ class IdWindowTest {
         assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
     }
 
+    // After crossing the first hole, the next round's doubling lands on the empty window 1004950..1005049 of a second
+    // hole and its search stops below it: the second hole is crossed too.
     @Test
     fun probeLatestCrossesSeveralHolesNearTheTop() = runBlocking {
-        val existing = (758275L..1008287L).toSet() - (998250L..998450L).toSet() - (1003000L..1003299L).toSet()
+        val existing = (758275L..1008287L).toSet() - (998250L..998450L).toSet() - (1004900L..1005100L).toSet()
         val f = FakeReader(existing)
         assertEquals(1008287L, probeLatest(0, f.read))
+        assertTrue(f.ranges.any { it.last == 1005049L }, "the second hole was read: ${f.ranges}")
         assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
+    }
+
+    // A sparse channel (a message every 150 ids) looks like holes everywhere: without a budget the probe would read
+    // 13,344 windows. It stops at its budget with an id that exists.
+    @Test
+    fun probeLatestStopsAtItsReadBudget() = runBlocking {
+        val existing = (150L..1_000_000L step 150).toSet()
+        val f = FakeReader(existing)
+        val r = probeLatest(0, f.read)
+        assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
+        assertTrue(r != null && r in existing, "result: $r")
     }
 
     @Test

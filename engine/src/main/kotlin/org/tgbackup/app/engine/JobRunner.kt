@@ -236,7 +236,8 @@ class JobRunner(
             return null
         }
         report.phase("בודק שהבוט ${ac.tag} רואה הודעות במקור")
-        val newest = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.latestServerId(src.id) ?: 0L }
+        // Any message seen is enough: a short probe that never waits out a 429 (that would outlast the minute).
+        val newest = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.latestServerId(src.id, 0, maxReads = 30, waitFlood = false) ?: 0L }
             ?: error("הבוט ${ac.tag} לא קרא את המקור תוך דקה")
         if (newest <= 0) {
             log.warn("[$tag · ${ac.tag}] הבוט לא רואה הודעות במקור — יוצא מהמשימה")
