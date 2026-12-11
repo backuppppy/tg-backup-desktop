@@ -1,5 +1,6 @@
 package org.tgbackup.app.engine
 
+import kotlinx.coroutines.runBlocking
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
@@ -37,5 +38,62 @@ class IdWindowTest {
     fun aSavedWaveKeepsItsSize() {
         assertEquals(25, waveSliceSize(0))
         assertEquals(40, waveSliceSize(40))
+    }
+
+    private class FakeReader(private val existing: Set<Long>, private val failOn: Int = -1) {
+        val ranges = mutableListOf<LongRange>()
+        val read: suspend (LongRange) -> List<Long>? = { r ->
+            ranges += r
+            if (ranges.size == failOn) null else r.filter { it in existing }
+        }
+    }
+
+    @Test
+    fun scanForwardFindsFirstAfterBigGap() = runBlocking {
+        val f = FakeReader(setOf(177506L, 177507L))
+        assertEquals(ScanResult.Found(177506), scanForward(0, 268421, f.read))
+        assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
+    }
+
+    @Test
+    fun scanForwardNeverSkipsALoneMessage() = runBlocking {
+        val f = FakeReader(setOf(5000L + 1234))
+        assertEquals(ScanResult.Found(6234), scanForward(0, 100000, f.read))
+        val covered = f.ranges.flatMap { it.toList() }.toSet()
+        for (id in 1L..6234L) assertTrue(id in covered, "id $id was never read")
+    }
+
+    @Test
+    fun scanForwardNoneUpToLatest() = runBlocking {
+        val f = FakeReader(setOf(900L))
+        assertEquals(ScanResult.NoneUpTo, scanForward(0, 500, f.read))
+        assertTrue(f.ranges.all { it.last <= 500 })
+    }
+
+    @Test
+    fun scanForwardFailureIsFailed() = runBlocking {
+        val f = FakeReader(emptySet(), failOn = 3)
+        assertEquals(ScanResult.Failed, scanForward(0, 100000, f.read))
+    }
+
+    @Test
+    fun probeLatestFindsTop() = runBlocking {
+        val f = FakeReader((758273L..1008287L).toSet())
+        assertEquals(1008287L, probeLatest(0, f.read))
+    }
+
+    @Test
+    fun probeLatestStopsAtTopGapAndReturnsHighestSeen() = runBlocking {
+        val existing = (1L..1000L).toSet() + (1150L..1160L).toSet()
+        val f = FakeReader(existing)
+        val r = probeLatest(0, f.read)
+        assertTrue(r != null && r >= 1000 && r in existing, "result: $r")
+        assertTrue(f.ranges.size <= 60, "requests: ${f.ranges.size}")
+    }
+
+    @Test
+    fun probeLatestNothingAboveFloor() = runBlocking {
+        assertEquals(500L, probeLatest(500, FakeReader(emptySet()).read, maxId = 100_000))
+        assertEquals(null, probeLatest(0, FakeReader(emptySet()).read, maxId = 100_000))
     }
 }

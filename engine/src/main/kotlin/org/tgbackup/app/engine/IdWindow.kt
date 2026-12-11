@@ -23,3 +23,78 @@ const val MAX_SLICE = 100
 
 /** The most messages one account sends in a row in ordered mode (Job.messagesPerTurn). */
 const val MAX_MESSAGES_PER_TURN = 10
+
+/** What [scanForward] found. [NoneUpTo] = no message up to and including `latest`. */
+sealed interface ScanResult {
+    data class Found(val id: Long) : ScanResult
+    data object NoneUpTo : ScanResult
+    data object Failed : ScanResult
+}
+
+/**
+ * The smallest existing id after [after], never reading past [latest]. Reads adjacent windows (no holes) of
+ * [firstWidth], doubling up to [maxWidth]. [read] returns the ids that exist in a range, or null on failure.
+ */
+suspend fun scanForward(
+    after: Long,
+    latest: Long,
+    read: suspend (LongRange) -> List<Long>?,
+    firstWidth: Int = 100,
+    maxWidth: Int = 1000,
+): ScanResult {
+    var start = after + 1
+    var width = firstWidth.toLong()
+    while (start <= latest) {
+        val end = minOf(start + width - 1, latest)
+        val found = read(start..end) ?: return ScanResult.Failed
+        found.filter { it > after }.minOrNull()?.let { return ScanResult.Found(it) }
+        start = end + 1
+        width = minOf(width * 2, maxWidth.toLong())
+    }
+    return ScanResult.NoneUpTo
+}
+
+/**
+ * The newest existing id above [floor]: windows of [step] ending at floor + step*2^k while they are non-empty (or while
+ * nothing was seen yet), then a binary search between the last non-empty point and the first empty one.
+ * Returns the highest id seen, else [floor] (null when 0). A failed [read] ends the search with what was seen.
+ */
+suspend fun probeLatest(
+    floor: Long,
+    read: suspend (LongRange) -> List<Long>?,
+    step: Int = 100,
+    maxId: Long = Int.MAX_VALUE.toLong(),
+): Long? {
+    val fallback = if (floor > 0) floor else null
+    if (floor >= maxId) return fallback
+    var seen: Long? = null
+    var failed = false
+    suspend fun nonEmptyAt(x: Long): Boolean {
+        val ids = read((x - step + 1)..x)
+        if (ids == null) { failed = true; return false }
+        val top = ids.filter { it > floor }.maxOrNull() ?: return false
+        if (seen == null || top > seen!!) seen = top
+        return true
+    }
+    var lastFull = -1L
+    var empty = -1L
+    var x = floor
+    var mult = step.toLong()
+    while (true) {
+        x = minOf(floor + mult, maxId)
+        if (nonEmptyAt(x)) lastFull = x
+        else if (failed) return seen ?: fallback
+        else if (lastFull >= 0) { empty = x; break }
+        if (x >= maxId) return seen ?: fallback
+        mult *= 2
+    }
+    var lo = lastFull
+    var hi = empty
+    while (hi - lo > step) {
+        val mid = (lo + hi) / 2
+        if (nonEmptyAt(mid)) lo = mid
+        else if (failed) break
+        else hi = mid
+    }
+    return seen ?: fallback
+}
