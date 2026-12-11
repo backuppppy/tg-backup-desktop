@@ -121,4 +121,29 @@ class IdWindowTest {
         assertEquals(2950L, afterEmptyWindow(2950, 268421, ScanResult.Failed))
         assertEquals(2950L, afterEmptyWindow(2950, 268421, ScanResult.Found(2940)))
     }
+
+    @Test
+    fun scanForwardReportsEachEmptyWindowUpward() = runBlocking {
+        val f = FakeReader(setOf(177506L))
+        val seen = mutableListOf<Long>()
+        assertEquals(ScanResult.Found(177506), scanForward(2950, 268421, f.read, onWindowEmpty = { seen += it }))
+        // Every window but the last (which held the message) was empty and reported at its end, in order.
+        assertEquals(f.ranges.dropLast(1).map { it.last }, seen)
+        assertTrue(seen.zipWithNext().all { (a, b) -> b > a }, "upward: $seen")
+        assertTrue(seen.all { it < 177506 })
+        // Adjacent windows: each starts right after the previous report.
+        f.ranges.zipWithNext().forEach { (a, b) -> assertEquals(a.last + 1, b.first) }
+        assertEquals(2951L, f.ranges.first().first)
+
+        val g = FakeReader(emptySet())
+        val upTo = mutableListOf<Long>()
+        assertEquals(ScanResult.NoneUpTo, scanForward(0, 500, g.read, onWindowEmpty = { upTo += it }))
+        assertEquals(500L, upTo.last())
+        assertTrue(upTo.all { it <= 500 })
+
+        val h = FakeReader(emptySet(), failOn = 3)
+        val beforeFail = mutableListOf<Long>()
+        assertEquals(ScanResult.Failed, scanForward(0, 100000, h.read, onWindowEmpty = { beforeFail += it }))
+        assertEquals(h.ranges.take(2).map { it.last }, beforeFail)
+    }
 }

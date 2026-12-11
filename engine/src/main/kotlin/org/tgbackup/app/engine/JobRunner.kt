@@ -11,7 +11,6 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
@@ -162,22 +161,16 @@ class JobRunner(
             }
         }
         report.phase("מאתר ערוצים")
-        // A regular account that cannot find a chat fails the run as before; a bot that cannot (or not within a
-        // minute) leaves the job, which goes on with the others. Nobody left: the job stops (NoSenderSeesSource).
+        // A regular account that cannot find a chat fails the run as before. A bot leaves the job (which goes on with
+        // the others) when Telegram answers that it has no such chat, or when it sees no message in the source. A slow
+        // or failed request (a minute without an answer, an error thrown) is temporary: the run fails and restarts, as
+        // with a regular account. Nobody left: the job stops (NoSenderSeesSource).
         val found: List<Pair2?> = accounts.map { ac ->
             if (!ac.account.isBot) {
                 Pair2(timedResolve(ac, job.source, "מקור"), timedResolve(ac, job.target, "יעד"))
             } else {
-                withTimeoutOrNull(BOT_RESOLVE_MS) {
-                    runCatching { Pair2(timedResolve(ac, job.source, "מקור"), timedResolve(ac, job.target, "יעד")) }
-                        // The job's own cancellation is not a chat the bot cannot find.
-                        .onFailure { if (it is kotlinx.coroutines.CancellationException) currentCoroutineContext().ensureActive() }
-                        .getOrNull()
-                }
+                botCheck(ac)
             }
-        }
-        accounts.forEachIndexed { i, ac ->
-            if (found[i] == null) log.warn("[$tag · ${ac.tag}] הבוט לא מוצא את המקור או את היעד — יוצא מהמשימה")
         }
         val stay = dropBotsThatCannotSee(found.map { it != null }, accounts.map { it.account.isBot })
         if (stay.isEmpty()) throw NoSenderSeesSource()
@@ -225,13 +218,45 @@ class JobRunner(
     }
 
     /**
+     * The start's check of a bot: the source and the target, then at least one message in the source. Null when the
+     * bot leaves the job (logged); a request without an answer for [BOT_RESOLVE_MS] throws (the run restarts).
+     */
+    private suspend fun botCheck(ac: AccountClient): Pair2? {
+        // resolveChat answers a failure when Telegram has no such chat for the bot (not found, no access).
+        val source = withTimeoutOrNull(BOT_RESOLVE_MS) { resolveLogged(ac, job.source, "מקור") }
+            ?: error("הבוט ${ac.tag} לא איתר את ערוץ המקור תוך דקה")
+        val target = source.getOrNull()?.let {
+            withTimeoutOrNull(BOT_RESOLVE_MS) { resolveLogged(ac, job.target, "יעד") }
+                ?: error("הבוט ${ac.tag} לא איתר את ערוץ היעד תוך דקה")
+        }
+        val src = source.getOrNull()
+        val dst = target?.getOrNull()
+        if (src == null || dst == null) {
+            log.warn("[$tag · ${ac.tag}] הבוט לא מוצא את המקור או את היעד — יוצא מהמשימה")
+            return null
+        }
+        report.phase("בודק שהבוט ${ac.tag} רואה הודעות במקור")
+        val newest = withTimeoutOrNull(BOT_RESOLVE_MS) { ac.latestServerId(src.id) ?: 0L }
+            ?: error("הבוט ${ac.tag} לא קרא את המקור תוך דקה")
+        if (newest <= 0) {
+            log.warn("[$tag · ${ac.tag}] הבוט לא רואה הודעות במקור — יוצא מהמשימה")
+            return null
+        }
+        return Pair2(src, dst)
+    }
+
+    /**
      * Finds [raw] for [ac] and logs how long it took, so a slow start shows where it waits. Over [SLOW_RESOLVE_MS] it
      * is a warning, and Sentry hears of it once per job and account.
      */
-    private suspend fun timedResolve(ac: AccountClient, raw: String, role: String): Chat {
+    private suspend fun timedResolve(ac: AccountClient, raw: String, role: String): Chat =
+        resolveLogged(ac, raw, role).getOrThrow()
+
+    /** [timedResolve] that hands back the resolve's failure instead of throwing it. */
+    private suspend fun resolveLogged(ac: AccountClient, raw: String, role: String): Result<Chat> {
         report.phase("מאתר ערוץ $role (${ac.tag})")
         val t0 = System.currentTimeMillis()
-        val chat = ac.resolveChat(raw).getOrThrow()
+        val chat = ac.resolveChat(raw).getOrElse { return Result.failure(it) }
         val ms = System.currentTimeMillis() - t0
         val line = "[$tag · ${ac.tag}] ערוץ ה$role נמצא ב-${"%.1f".format(ms / 1000.0)} שנ': ${chat.title}"
         if (ms > SLOW_RESOLVE_MS) {
@@ -247,7 +272,7 @@ class JobRunner(
         } else {
             log.info(line)
         }
-        return chat
+        return Result.success(chat)
     }
 
     private suspend fun awaitNotPaused() {
@@ -292,13 +317,12 @@ class JobRunner(
             if (batch.isEmpty()) {
                 // A run of deleted message ids: the position jumps to just before the next existing message (one
                 // search, instead of reading window after window). A failed search passes this window only.
-                val next = if (ids.last < latest) {
-                    withTimeoutOrNull(READ_STUCK_MS) { sender.nextServerIdAfter(src, ids.last, latest) } ?: ScanResult.Failed
-                } else {
-                    ScanResult.Failed
-                }
-                last = afterEmptyWindow(ids.last, latest, next)
-                if (last > ids.last) log.info("[$tag] מספרים ${ids.first}–${last} לא קיימים במקור — קופץ להודעה ${last + 1}")
+                last = ids.last
+                val next = if (ids.last < latest) findNext(sender, src, ids.last, latest) { last = it } else ScanResult.Failed
+                val jump = afterEmptyWindow(ids.last, latest, next)
+                logJump(ids.first, ids.last, jump, latest, next)
+                // A failed search keeps the windows it passed (saved as it went).
+                last = maxOf(last, jump)
                 store.saveProgress(job.id) { it.copy(lastId = last) }
                 report.position(last)
                 continue
@@ -501,12 +525,12 @@ class JobRunner(
                     continue
                 }
                 // Deleted ids ahead: the wave opens at the next existing message (a failed search opens it as before).
-                val next = withTimeoutOrNull(READ_STUCK_MS) {
-                    accounts[0].nextServerIdAfter(chats[0].source.id, p.lastId, latest)
-                } ?: ScanResult.Failed
-                val jumpTo = afterEmptyWindow(p.lastId, latest, next)
-                if (jumpTo > p.lastId) {
-                    log.info("[$tag] מספרים ${p.lastId + 1}–$jumpTo לא קיימים במקור — קופץ להודעה ${jumpTo + 1}")
+                val from = p.lastId
+                var scanned = from
+                val next = findNext(accounts[0], chats[0].source.id, from, latest) { scanned = it }
+                val jumpTo = maxOf(afterEmptyWindow(from, latest, next), scanned)
+                if (jumpTo > from) {
+                    logJump(from + 1, from, afterEmptyWindow(from, latest, next), latest, next)
                     store.saveProgress(job.id) { it.copy(lastId = jumpTo) }
                     report.position(jumpTo)
                     p = store.progress(job.id)
@@ -598,6 +622,38 @@ class JobRunner(
             }
             store.saveProgress(job.id) { it.copy(lastId = it.waveEnd, waveStart = 0, waveEnd = 0, workerLast = emptyMap(), waveChunk = 0) }
             report.position(wave.waveEnd)
+        }
+    }
+
+    /**
+     * The next existing message after [after] (see AccountClient.nextServerIdAfter). A regular account's search is one
+     * history read, cut after [READ_STUCK_MS]. A bot's search reads id window after window with no outer limit (each
+     * read has its own): every empty window passed is saved as the position at once ([passed] hears it), so a search cut
+     * short keeps what it passed. It waits while the job is paused.
+     */
+    private suspend fun findNext(ac: AccountClient, src: Long, after: Long, latest: Long, passed: (Long) -> Unit): ScanResult {
+        if (!ac.account.isBot) {
+            return withTimeoutOrNull(READ_STUCK_MS) { ac.nextServerIdAfter(src, after, latest) } ?: ScanResult.Failed
+        }
+        return ac.nextServerIdAfter(src, after, latest) { upTo ->
+            awaitNotPaused()
+            store.saveProgress(job.id) { it.copy(lastId = maxOf(it.lastId, upTo)) }
+            report.position(upTo)
+            report.phase("סורק את המקור: עד $upTo")
+            passed(upTo)
+        }
+    }
+
+    /**
+     * The log line of a jump over missing ids from [first] to [jump]: nothing when the search found no jump past
+     * [readUpTo] (the ids already read).
+     */
+    private fun logJump(first: Long, readUpTo: Long, jump: Long, latest: Long, next: ScanResult) {
+        if (jump <= readUpTo) return
+        if (next == ScanResult.NoneUpTo) {
+            log.info("[$tag] מספרים $first–$latest לא קיימים במקור — הגעתי לסוף, ממתין להודעות חדשות")
+        } else {
+            log.info("[$tag] מספרים $first–$jump לא קיימים במקור — קופץ להודעה ${jump + 1}")
         }
     }
 

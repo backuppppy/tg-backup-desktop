@@ -474,7 +474,8 @@ class JobManager(
         // The source as it was when the read began: a result for it is not the latest id of a source set since.
         val source = job.source
         if (source.isBlank()) return null
-        val ac = job.accountIds.mapNotNull { accounts[it] }.firstOrNull { it.isReady } ?: return null
+        // A regular account first: it reads the newest id from memory; a bot has to probe for it.
+        val ac = job.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }.firstOrNull { it.isReady } ?: return null
         var chatId = 0L
         var chatTitle = ""
         val latest = try {

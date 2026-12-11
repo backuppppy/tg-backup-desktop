@@ -369,9 +369,22 @@ class AccountClient(
      * The first existing server id after [after], up to [latest]. An account reads one history page starting just after
      * [after] (asked again when TDLib's answer has nothing newer, then Failed); a bot cannot read history, so it reads widening id windows.
      */
-    suspend fun nextServerIdAfter(chatId: Long, after: Long, latest: Long): ScanResult {
+    suspend fun nextServerIdAfter(
+        chatId: Long,
+        after: Long,
+        latest: Long,
+        /** A bot's search only: the end of each empty window it passed (see scanForward's onWindowEmpty). */
+        onScanned: suspend (Long) -> Unit = {},
+    ): ScanResult {
         if (account.isBot) {
-            return scanForward(after, latest, read = { r -> messagesByIds(chatId, r).getOrNull()?.map { it.id.serverId() } })
+            // Each read is cut after a minute (a FLOOD_WAIT TDLib waits out silently): Failed, with the windows already
+            // passed reported through [onScanned], so no outer timeout throws the whole search away.
+            return scanForward(
+                after,
+                latest,
+                read = { r -> withTimeoutOrNull(BOT_READ_STUCK_MS) { messagesByIds(chatId, r) }?.getOrNull()?.map { it.id.serverId() } },
+                onWindowEmpty = onScanned,
+            )
         }
         // With a negative offset TDLib also returns older messages from before the start point: only newer ones count.
         // An answer with nothing newer may be partial (from the local database), so it is asked again; still nothing
@@ -509,6 +522,9 @@ class AccountClient(
         const val SEND_STUCK = -3
 
         private const val CHANNEL_SHIFT = 1_000_000_000_000L
+
+        /** One read of a bot's id search taking longer than this is stuck: the search ends Failed. */
+        private const val BOT_READ_STUCK_MS = 60_000L
         private val retryRegex = Regex("""retry after (\d+)""", RegexOption.IGNORE_CASE)
 
         fun retryAfter(code: Int, message: String): Int {

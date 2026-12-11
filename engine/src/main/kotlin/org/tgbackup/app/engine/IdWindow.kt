@@ -55,6 +55,8 @@ internal fun afterEmptyWindow(windowEnd: Long, latest: Long, next: ScanResult): 
 /**
  * The smallest existing id after [after], never reading past [latest]. Reads adjacent windows (no holes) of
  * [firstWidth], doubling up to [maxWidth]. [read] returns the ids that exist in a range, or null on failure.
+ * [onWindowEmpty] hears the end of every window read in full and found empty: no message exists up to it, so a caller
+ * may save it as its position (a search cut short later keeps what it passed).
  */
 suspend fun scanForward(
     after: Long,
@@ -62,6 +64,7 @@ suspend fun scanForward(
     read: suspend (LongRange) -> List<Long>?,
     firstWidth: Int = 100,
     maxWidth: Int = 1000,
+    onWindowEmpty: suspend (readUpTo: Long) -> Unit = {},
 ): ScanResult {
     var start = after + 1
     var width = firstWidth.toLong()
@@ -69,6 +72,7 @@ suspend fun scanForward(
         val end = minOf(start + width - 1, latest)
         val found = read(start..end) ?: return ScanResult.Failed
         found.filter { it > after }.minOrNull()?.let { return ScanResult.Found(it) }
+        onWindowEmpty(end)
         start = end + 1
         width = minOf(width * 2, maxWidth.toLong())
     }
