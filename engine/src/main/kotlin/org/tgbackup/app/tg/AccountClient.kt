@@ -50,6 +50,7 @@ import org.tgbackup.app.BuildConfig
 import org.tgbackup.app.data.Account
 import org.tgbackup.app.engine.LogBus
 import org.tgbackup.app.engine.ScanResult
+import org.tgbackup.app.engine.pickNextAfter
 import org.tgbackup.app.engine.probeLatest
 import org.tgbackup.app.engine.scanForward
 import java.io.File
@@ -366,23 +367,23 @@ class AccountClient(
 
     /**
      * The first existing server id after [after], up to [latest]. An account reads one history page starting just after
-     * [after] (asked twice when TDLib first answers empty); a bot cannot read history, so it reads widening id windows.
+     * [after] (asked again when TDLib's answer has nothing newer, then Failed); a bot cannot read history, so it reads widening id windows.
      */
     suspend fun nextServerIdAfter(chatId: Long, after: Long, latest: Long): ScanResult {
         if (account.isBot) {
             return scanForward(after, latest, read = { r -> messagesByIds(chatId, r).getOrNull()?.map { it.id.serverId() } })
         }
-        var ids: List<Long> = emptyList()
-        for (attempt in 0 until 2) {
-            ids = when (val r = client.getChatHistory(chatId, (after + 1) shl 20, -10, 11, false)) {
+        // With a negative offset TDLib also returns older messages from before the start point: only newer ones count.
+        // An answer with nothing newer may be partial (from the local database), so it is asked again; still nothing
+        // newer is a failure, never the end of the source (that would skip existing messages).
+        repeat(2) {
+            val ids = when (val r = client.getChatHistory(chatId, (after + 1) shl 20, -10, 11, false)) {
                 is TdlResult.Success -> r.result.messages.filterNotNull().map { it.id.serverId() }
                 is TdlResult.Failure -> return ScanResult.Failed
             }
-            if (ids.isNotEmpty()) break
+            pickNextAfter(after, latest, ids)?.let { return it }
         }
-        // With a negative offset TDLib also returns older messages from before the start point: only newer ones count.
-        val next = ids.filter { it > after }.minOrNull() ?: return ScanResult.NoneUpTo
-        return if (next <= latest) ScanResult.Found(next) else ScanResult.NoneUpTo
+        return ScanResult.Failed
     }
 
     /**

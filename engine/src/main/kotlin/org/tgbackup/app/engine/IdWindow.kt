@@ -32,6 +32,16 @@ sealed interface ScanResult {
 }
 
 /**
+ * The next id after [after] in one history answer [ids]: [ScanResult.Found] for the smallest above [after] when it is
+ * at most [latest], [ScanResult.NoneUpTo] when that smallest is past [latest], and null when no id is above [after]
+ * (TDLib may answer with only older messages first: ask again, never read it as the end of the source).
+ */
+internal fun pickNextAfter(after: Long, latest: Long, ids: List<Long>): ScanResult? {
+    val next = ids.filter { it > after }.minOrNull() ?: return null
+    return if (next <= latest) ScanResult.Found(next) else ScanResult.NoneUpTo
+}
+
+/**
  * The smallest existing id after [after], never reading past [latest]. Reads adjacent windows (no holes) of
  * [firstWidth], doubling up to [maxWidth]. [read] returns the ids that exist in a range, or null on failure.
  */

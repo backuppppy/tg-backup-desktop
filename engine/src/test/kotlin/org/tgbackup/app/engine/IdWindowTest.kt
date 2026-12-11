@@ -96,4 +96,21 @@ class IdWindowTest {
         assertEquals(500L, probeLatest(500, FakeReader(emptySet()).read, maxId = 100_000))
         assertEquals(null, probeLatest(0, FakeReader(emptySet()).read, maxId = 100_000))
     }
+
+    @Test
+    fun pickNextAfterAllOlderAsksAgain() {
+        assertEquals(null, pickNextAfter(after = 100, latest = 500, ids = listOf(90L, 95L, 100L)))
+        assertEquals(null, pickNextAfter(after = 100, latest = 500, ids = emptyList()))
+    }
+
+    @Test
+    fun pickNextAfterPastLatestIsNoneUpTo() {
+        assertEquals(ScanResult.NoneUpTo, pickNextAfter(after = 100, latest = 150, ids = listOf(99L, 200L, 210L)))
+    }
+
+    @Test
+    fun pickNextAfterTakesTheSmallestNewer() {
+        assertEquals(ScanResult.Found(120), pickNextAfter(after = 100, latest = 500, ids = listOf(95L, 130L, 120L, 100L)))
+        assertEquals(ScanResult.Found(150), pickNextAfter(after = 100, latest = 150, ids = listOf(150L, 160L)))
+    }
 }
