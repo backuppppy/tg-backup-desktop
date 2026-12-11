@@ -91,6 +91,31 @@ class IdWindowTest {
         assertTrue(f.ranges.size <= 60, "requests: ${f.ranges.size}")
     }
 
+    // The live channel: dense 758275..1008287 with holes wider than one window. The old search's binary step landed on
+    // the empty window 998301..998400 and stopped at 998249; the newest id is 1008287.
+    @Test
+    fun probeLatestCrossesAHoleTheSearchLandedIn() = runBlocking {
+        val existing = (758275L..1008287L).toSet() - (998250L..998450L).toSet()
+        val f = FakeReader(existing)
+        assertEquals(1008287L, probeLatest(0, f.read))
+        assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
+    }
+
+    @Test
+    fun probeLatestCrossesSeveralHolesNearTheTop() = runBlocking {
+        val existing = (758275L..1008287L).toSet() - (998250L..998450L).toSet() - (1003000L..1003299L).toSet()
+        val f = FakeReader(existing)
+        assertEquals(1008287L, probeLatest(0, f.read))
+        assertTrue(f.ranges.size <= 200, "requests: ${f.ranges.size}")
+    }
+
+    @Test
+    fun probeLatestNeverPassesMaxId() = runBlocking {
+        val f = FakeReader((1L..1000L).toSet() + (3000L..3010L).toSet())
+        assertEquals(1000L, probeLatest(0, f.read, maxId = 2500))
+        assertTrue(f.ranges.all { it.last <= 2500 }, "ranges: ${f.ranges}")
+    }
+
     @Test
     fun probeLatestNothingAboveFloor() = runBlocking {
         assertEquals(500L, probeLatest(500, FakeReader(emptySet()).read, maxId = 100_000))

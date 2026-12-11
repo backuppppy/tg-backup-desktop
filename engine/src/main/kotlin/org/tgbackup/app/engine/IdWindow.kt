@@ -81,7 +81,12 @@ suspend fun scanForward(
 
 /**
  * The newest existing id above [floor]: windows of [step] ending at floor + step*2^k while they are non-empty (or while
- * nothing was seen yet), then a binary search between the last non-empty point and the first empty one.
+ * nothing was seen yet), then a binary search between the last non-empty point and the first empty one. A channel may
+ * have holes wider than [step] in the middle, so after the search converges on T, windows ending at T + step*2^j
+ * (j = 1..[GAP_CHECKS], never past [maxId]) are read; a non-empty one restarts the doubling and the search from the
+ * highest id it held. Ends: every round raises the highest id seen, and [maxId] caps it.
+ * Limit: a narrow island of ids far from these check points is not sure to be found; live updates and the check
+ * every 10 minutes cover new messages.
  * Returns the highest id seen, else [floor] (null when 0). A failed [read] ends the search with what was seen.
  */
 suspend fun probeLatest(
@@ -101,25 +106,43 @@ suspend fun probeLatest(
         if (seen == null || top > seen!!) seen = top
         return true
     }
+    // The first round starts from [floor] with nothing known; later rounds start from an id known to exist.
+    var base = floor
     var lastFull = -1L
-    var empty = -1L
-    var x = floor
-    var mult = step.toLong()
     while (true) {
-        x = minOf(floor + mult, maxId)
-        if (nonEmptyAt(x)) lastFull = x
-        else if (failed) return seen ?: fallback
-        else if (lastFull >= 0) { empty = x; break }
-        if (x >= maxId) return seen ?: fallback
-        mult *= 2
+        var empty = -1L
+        var mult = step.toLong()
+        while (true) {
+            val x = minOf(base + mult, maxId)
+            if (nonEmptyAt(x)) lastFull = x
+            else if (failed) return seen ?: fallback
+            else if (lastFull >= 0) { empty = x; break }
+            if (x >= maxId) return seen ?: fallback
+            mult *= 2
+        }
+        var lo = lastFull
+        var hi = empty
+        while (hi - lo > step) {
+            val mid = (lo + hi) / 2
+            if (nonEmptyAt(mid)) lo = mid
+            else if (failed) return seen ?: fallback
+            else hi = mid
+        }
+        // Look past the converged top for holes wider than one window.
+        val top = seen ?: return fallback
+        var crossed = false
+        for (j in 1..GAP_CHECKS) {
+            val x = minOf(top + (step.toLong() shl j), maxId)
+            if (x <= top) break
+            if (nonEmptyAt(x)) { crossed = true; break }
+            if (failed) return seen ?: fallback
+            if (x >= maxId) break
+        }
+        if (!crossed) return seen ?: fallback
+        base = seen!!
+        lastFull = base
     }
-    var lo = lastFull
-    var hi = empty
-    while (hi - lo > step) {
-        val mid = (lo + hi) / 2
-        if (nonEmptyAt(mid)) lo = mid
-        else if (failed) break
-        else hi = mid
-    }
-    return seen ?: fallback
 }
+
+/** How many doubling windows [probeLatest] reads past a converged top before it trusts it (step*2^12 ids). */
+const val GAP_CHECKS = 12

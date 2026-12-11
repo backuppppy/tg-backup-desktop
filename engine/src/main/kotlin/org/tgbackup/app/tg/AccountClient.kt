@@ -377,12 +377,13 @@ class AccountClient(
         onScanned: suspend (Long) -> Unit = {},
     ): ScanResult {
         if (account.isBot) {
-            // Each read is cut after a minute (a FLOOD_WAIT TDLib waits out silently): Failed, with the windows already
-            // passed reported through [onScanned], so no outer timeout throws the whole search away.
+            // Each read waits out a 429 (botReadIds) and is cut after a minute (a FLOOD_WAIT TDLib waits out silently):
+            // Failed, with the windows already passed reported through [onScanned], so no outer timeout throws the
+            // whole search away.
             return scanForward(
                 after,
                 latest,
-                read = { r -> withTimeoutOrNull(BOT_READ_STUCK_MS) { messagesByIds(chatId, r) }?.getOrNull()?.map { it.id.serverId() } },
+                read = { r -> botReadIds(chatId, r) },
                 onWindowEmpty = onScanned,
             )
         }
@@ -406,7 +407,7 @@ class AccountClient(
      */
     suspend fun latestServerId(chatId: Long, floor: Long = 0): Long? {
         if (account.isBot) {
-            val probed = probeLatest(floor, read = { r -> messagesByIds(chatId, r).getOrNull()?.map { it.id.serverId() } })
+            val probed = probeLatest(floor, read = { r -> botReadIds(chatId, r) })
             return maxOf(probed ?: 0, maxSeen[chatId] ?: 0).takeIf { it > 0 }
         }
         client.getChat(chatId).getOrNull()?.lastMessage?.let { return it.id.serverId() }
@@ -415,23 +416,40 @@ class AccountClient(
     }
 
     /**
-     * The messages with these server ids, oldest first, in one request per 100 ids (getMessages, asked in parallel): a job knows which
-     * ids it holds, so it never browses history (that costs Telegram many requests and FLOOD_WAITs). A deleted id is
-     * simply missing from the result.
+     * The messages with these server ids, oldest first, in one request per 100 ids (getMessages, asked one after another:
+     * asked in parallel, a bot got 429 at once): a job knows which ids it holds, so it never browses history (that costs
+     * Telegram many requests and FLOOD_WAITs). A deleted id is simply missing from the result.
      */
-    suspend fun messagesByIds(chatId: Long, serverIds: LongRange): Result<List<Message>> = coroutineScope {
-        // The chunks are asked in parallel; the first failure (in chunk order) fails the whole read, as before.
-        val results = serverIds.chunked(100).map { chunk ->
-            async { client.getMessages(chatId, LongArray(chunk.size) { chunk[it] shl 20 }) }
-        }.map { it.await() }
+    suspend fun messagesByIds(chatId: Long, serverIds: LongRange): Result<List<Message>> {
         val out = ArrayList<Message>()
-        for (r in results) {
-            when (r) {
+        for (chunk in serverIds.chunked(100)) {
+            when (val r = client.getMessages(chatId, LongArray(chunk.size) { chunk[it] shl 20 })) {
                 is TdlResult.Success -> out += r.result.messages.filterNotNull()
-                is TdlResult.Failure -> return@coroutineScope Result.failure(RuntimeException("${r.code}: ${r.message}"))
+                is TdlResult.Failure -> return Result.failure(ReadFailed(r.code, r.message))
             }
         }
-        Result.success(out.distinctBy { it.id }.sortedBy { it.id })
+        return Result.success(out.distinctBy { it.id }.sortedBy { it.id })
+    }
+
+    /** [messagesByIds]' failure: Telegram's code and message (its text stays "code: message"). */
+    class ReadFailed(val code: Int, val error: String) : RuntimeException("$code: $error")
+
+    /**
+     * A bot's id search read (scanForward and probeLatest): the server ids that exist in [serverIds], or null (Failed).
+     * A 429/FLOOD answer is waited out (its seconds, at most [BOT_FLOOD_WAIT_MAX_S]) and the same range asked again, up
+     * to [BOT_FLOOD_RETRIES] times; any other failure, or a read stuck past [BOT_READ_STUCK_MS], is null at once.
+     */
+    private suspend fun botReadIds(chatId: Long, serverIds: LongRange): List<Long>? {
+        var retries = 0
+        while (true) {
+            val r = withTimeoutOrNull(BOT_READ_STUCK_MS) { messagesByIds(chatId, serverIds) } ?: return null
+            r.getOrNull()?.let { list -> return list.map { it.id.serverId() } }
+            val e = r.exceptionOrNull() as? ReadFailed ?: return null
+            val wait = retryAfter(e.code, e.error)
+            if (wait <= 0 || retries >= BOT_FLOOD_RETRIES) return null
+            retries++
+            delay(minOf(wait, BOT_FLOOD_WAIT_MAX_S) * 1000L)
+        }
     }
 
     // ── Sending ──────────────────────────────────────────────────────────────
@@ -525,6 +543,12 @@ class AccountClient(
 
         /** One read of a bot's id search taking longer than this is stuck: the search ends Failed. */
         private const val BOT_READ_STUCK_MS = 60_000L
+
+        /** A bot's id search read waits out at most this many 429/FLOOD answers on one range, then fails. */
+        private const val BOT_FLOOD_RETRIES = 3
+
+        /** The longest one 429/FLOOD wait of a bot's id search read, in seconds. */
+        private const val BOT_FLOOD_WAIT_MAX_S = 120
         private val retryRegex = Regex("""retry after (\d+)""", RegexOption.IGNORE_CASE)
 
         fun retryAfter(code: Int, message: String): Int {
