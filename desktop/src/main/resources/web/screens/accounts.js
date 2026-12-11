@@ -232,7 +232,7 @@ function update(c, acc, state) {
   c.top.replaceChildren(...[
     h('h3', { class: 'account-title' }, `${acc.isBot ? '🤖 ' : ''}${blank(acc.name) ? (acc.isBot ? 'בוט' : 'ללא שם') : acc.name}`),
     acc.isBot
-      ? h('div', { class: 'small bot-note' }, '⚠️ חובה לצרף גם חשבון רגיל למשימה')
+      ? h('div', { class: 'small bot-note' }, 'ℹ️ בוט צריך להיות חבר במקור וביעד (מנהל ביעד)')
       : h('div', { class: 'small account-phone', dir: 'rtl' }, h('bdi', {}, acc.phone)),
     h('div', { class: `account-auth ${authCls}` }, authText),
     error != null ? h('div', { class: 'small account-error error-color' }, error) : null,
@@ -368,9 +368,9 @@ function botDialog(initial) {
   const token = textField(editing ? 'טוקן הבוט (ריק = להשאיר את הקיים)' : 'טוקן הבוט (מ-@BotFather)', '', { spellcheck: 'false', dir: 'ltr' });
   // Someone who adds a bot may think a bot alone is enough: the rule comes first, before the fields.
   const must = h('div', { class: 'bot-note bot-note-strong' },
-    '⚠️ בוט לא יכול לעבוד לבד: בכל משימה עם בוט חובה לצרף גם חשבון רגיל. החשבון הרגיל קורא את המקור, והבוט עוזר לו לשלוח.');
+    'בוט יכול לעבוד לבד או לעזור לחשבונות רגילים. הוא חייב להיות חבר בערוץ המקור ומנהל עם הרשאת פרסום ביעד. במשימה "בלי הורדה" חובה גם חשבון רגיל.');
   const help = h('div', { class: 'small' },
-    'מוסיפים את הבוט כמנהל בערוץ היעד, וכחבר או מנהל בערוץ המקור. בוט לא עובד עם "בלי הורדה".');
+    'מוסיפים את הבוט כמנהל בערוץ היעד, וכחבר או מנהל בערוץ המקור.');
   const tokenOk = () => BOT_TOKEN.test(token.input.value.trim()) || (editing && blank(token.input.value));
   const save = async () => {
     const body = { name: name.input.value.trim(), botToken: token.input.value.trim(), isBot: true };

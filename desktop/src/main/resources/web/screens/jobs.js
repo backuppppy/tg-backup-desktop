@@ -498,8 +498,8 @@ function jobDialog(initial, state) {
     // The server's botRule, shown before saving.
     const chosenAccounts = accounts.filter((a) => selected.has(a.id));
     const bots = chosenAccounts.filter((a) => a.isBot);
-    botNote.textContent = bots.length && bots.length === chosenAccounts.length
-      ? 'חובה לצרף גם חשבון רגיל למשימה — בוט לבד לא יכול לקרוא את המקור'
+    botNote.textContent = bots.length && bots.length === chosenAccounts.length && takeout.input.checked
+      ? 'במשימה "בלי הורדה" חובה חשבון רגיל — סשן הייצוא עובד רק עם חשבון רגיל'
       : '';
     botNote.hidden = !botNote.textContent;
     limitWarning.hidden = !limitWarns(limit.input.value);

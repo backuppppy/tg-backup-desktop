@@ -832,7 +832,7 @@ test('the per-minute limit warns above 30 and at 0, never at 25 or 30', async ({
   await dialog.getByRole('button', { name: 'ביטול' }).click();
 });
 
-test('turns and bots: הודעות בכל תור shows in ordered mode; a bot alone cannot be saved, a bot with בלי הורדה can', async ({ page }) => {
+test('turns and bots: הודעות בכל תור shows in ordered mode; a bot alone can be saved, a bot with בלי הורדה needs a regular account', async ({ page }) => {
   const acc = `acc-${uid()}`;
   const acc2 = `acc-${uid()}`;
   const accId = await addAccount(page.request, acc);
@@ -849,8 +849,22 @@ test('turns and bots: הודעות בכל תור shows in ordered mode; a bot al
     const save = dialog.getByRole('button', { name: 'שמור' });
     const perTurn = dialog.getByLabel('הודעות בכל תור (כל חשבון שולח כמה הודעות ברצף, 1–10)');
     await dialog.getByRole('checkbox', { name: `🤖 ${bot.name}`, exact: true }).check();
-    await expect(dialog.getByText('חובה לצרף גם חשבון רגיל למשימה — בוט לבד לא יכול לקרוא את המקור')).toBeVisible();
+    const NOTE = 'במשימה "בלי הורדה" חובה חשבון רגיל — סשן הייצוא עובד רק עם חשבון רגיל';
+    const takeoutSwitch = dialog.getByRole('switch', { name: '📡 העתקה בלי הורדה (דרך סשן הייצוא)' });
+    // A bot alone may run a normal job: no note, and the job can be saved.
+    await expect(dialog.getByText(NOTE)).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    // Only the "בלי הורדה" job needs a regular account.
+    await takeoutSwitch.check();
+    await expect(dialog.getByText(NOTE)).toBeVisible();
     await expect(save).toBeDisabled();
+    await dialog.getByRole('checkbox', { name: acc, exact: true }).check();
+    await expect(dialog.getByText(NOTE)).toHaveCount(0);
+    await expect(save).toBeEnabled();
+    await dialog.getByRole('checkbox', { name: acc, exact: true }).uncheck();
+    await expect(dialog.getByText(NOTE)).toBeVisible();
+    await takeoutSwitch.uncheck();
+    await expect(dialog.getByText(NOTE)).toHaveCount(0);
     await dialog.getByRole('checkbox', { name: acc, exact: true }).check();
     await expect(save).toBeEnabled();
     await expect(perTurn).toBeVisible();
@@ -858,20 +872,17 @@ test('turns and bots: הודעות בכל תור shows in ordered mode; a bot al
     await dialog.getByRole('radio', { name: '⚡ מהיר — כל חשבון מטפל בקטע משלו (סדר מבולגן)' }).check();
     await expect(perTurn).toBeHidden();
     await dialog.getByRole('radio', { name: '📑 מסודר — שומר על הסדר של המקור' }).check();
-    await dialog.getByRole('switch', { name: '📡 העתקה בלי הורדה (דרך סשן הייצוא)' }).check();
-    // A bot helps a בלי הורדה job too: no note, and the job can be saved.
-    await expect(dialog.getByText('בלי הורדה לא עובדת עם בוטים')).toHaveCount(0);
-    await expect(dialog.getByText('חובה לצרף גם חשבון רגיל למשימה')).toHaveCount(0);
-    await expect(save).toBeEnabled();
-    await dialog.getByRole('switch', { name: '📡 העתקה בלי הורדה (דרך סשן הייצוא)' }).uncheck();
     await perTurn.fill('5');
     await save.click();
     await expect(dialog).toBeHidden();
     const job = (await state(page.request)).jobs.find((j) => j.accountIds.includes(bot.id));
     expect(job.messagesPerTurn).toBe(5);
     await page.request.delete(`/api/jobs/${job.id}`);
-    // The server refuses a job of bots only.
-    const r = await page.request.post('/api/jobs', { data: { name: `n-${uid()}`, source: '@a', target: '@b', accountIds: [bot.id] } });
+    // The server accepts a job of bots only, and refuses it with בלי הורדה.
+    const ok = await page.request.post('/api/jobs', { data: { name: `n-${uid()}`, source: '@a', target: '@b', accountIds: [bot.id] } });
+    expect(ok.ok(), await ok.text()).toBeTruthy();
+    await page.request.delete(`/api/jobs/${(await ok.json()).id}`);
+    const r = await page.request.post('/api/jobs', { data: { name: `n-${uid()}`, source: '@a', target: '@b', accountIds: [bot.id], viaTakeout: true } });
     expect(r.ok()).toBeFalsy();
   } finally {
     await page.request.delete(`/api/accounts/${bot.id}`);
