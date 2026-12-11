@@ -34,3 +34,12 @@ class SenderCannotPost(val senderName: String, val isBot: Boolean) : Exception(r
             if (isBot) "הבוט $name לא יכול לכתוב ביעד" else "החשבון $name לא יכול לכתוב ביעד"
     }
 }
+
+/** No bot of a bots-only job found the source or the target: the run stops with [reason] and does not restart. */
+class NoSenderSeesSource : Exception(REASON) {
+    val reason: String get() = REASON
+
+    private companion object {
+        const val REASON = "אף בוט לא מוצא את המקור או את היעד"
+    }
+}

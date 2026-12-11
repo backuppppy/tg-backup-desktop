@@ -192,7 +192,7 @@ class JobManager(
         val job = cfg.jobs.firstOrNull { it.id == jobId } ?: return "המשימה לא נמצאה"
         if (job.source.isBlank() || job.target.isBlank()) return "חסר מקור או יעד"
         if (job.accountIds.isEmpty()) return "לא נבחרו חשבונות למשימה"
-        // A job left with bots only (its regular account deleted) is refused, not started to fail every 15 s.
+        // A "בלי הורדה" job with bots only is refused, not started to fail every 15 s (other jobs may run with bots only).
         botRule(cfg.accounts.filter { it.id in job.accountIds }, job.viaTakeout)?.let { return it }
         val busy = cfg.jobs.filter { it.id != jobId && isRunning(it.id) }
             .flatMap { other -> other.accountIds.intersect(job.accountIds.toSet()) }
@@ -267,10 +267,10 @@ class JobManager(
                     withTimeoutOrNull(10_000) {
                         accounts.clients.first { m -> current.accountIds.any { it in m } }
                     }
-                    // Regular accounts first: the first one reads the source, and a bot cannot (see botRule).
+                    // Regular accounts first: the first one reads the source (with bots only, a bot reads it).
                     val clients = current.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }
                     if (clients.isEmpty()) error("אף אחד מהחשבונות של המשימה לא מוגדר עם API ID")
-                    // A rule a restart cannot fix (bots only) stops the job with its reason.
+                    // A rule a restart cannot fix (bots only in "בלי הורדה") stops the job with its reason.
                     val rule = botRule(clients.map { it.account }, current.viaTakeout)
                     if (rule != null) {
                         stopFor(jobId, label, rule)
@@ -308,6 +308,10 @@ class JobManager(
                     throw e
                 } catch (e: SenderCannotPost) {
                     // A restart cannot give the sender the right to post: the job stops with the reason.
+                    stopFor(jobId, label, e.reason)
+                    break
+                } catch (e: NoSenderSeesSource) {
+                    // No bot of the job finds the source or the target: a restart would not either.
                     stopFor(jobId, label, e.reason)
                     break
                 } catch (e: Throwable) {
@@ -478,7 +482,7 @@ class JobManager(
                 val chat = ac.resolveChat(source).getOrNull() ?: return@withTimeoutOrNull null
                 chatId = chat.id
                 chatTitle = chat.title
-                ac.latestServerId(chat.id)?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
+                ac.latestServerId(chat.id, floor = store.progress(jobId).let { maxOf(it.lastId, it.latestId) })?.takeIf { it > 0 } ?: chat.lastMessage?.id?.serverId()
             }
         } catch (e: CancellationException) {
             throw e

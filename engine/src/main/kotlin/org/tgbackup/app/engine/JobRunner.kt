@@ -11,6 +11,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.SupervisorJob
@@ -95,13 +96,18 @@ interface JobReporter {
  */
 class JobRunner(
     private val job: Job,
-    private val accounts: List<AccountClient>,
+    accounts: List<AccountClient>,
     private val store: Store,
     private val log: LogBus,
     private val paused: StateFlow<Boolean>,
     private val report: JobReporter,
     private val clearStartFrom: () -> Unit,
 ) {
+    /**
+     * The job's accounts that work it: all of them until the start's check, then without the bots that did not find the
+     * source or the target (see [run]). Everything after the check uses this list.
+     */
+    private var accounts: List<AccountClient> = accounts
     private val tag = job.name.ifBlank { job.id }
     private val filter = job.contentFilter()
     /** Fast mode: which accounts are "hot" after a FloodWait (they rest longer after each send); no turns here. */
@@ -134,6 +140,9 @@ class JobRunner(
          */
         const val SEND_STUCK_MS = 90_000L
 
+        /** A bot that has not found the source and the target within this leaves the job. */
+        const val BOT_RESOLVE_MS = 60_000L
+
         /** Finding one chat for one account longer than this is logged as slow (and reported once). */
         const val SLOW_RESOLVE_MS = 20_000L
 
@@ -153,11 +162,27 @@ class JobRunner(
             }
         }
         report.phase("מאתר ערוצים")
-        val chats = accounts.map { ac ->
-            val source = timedResolve(ac, job.source, "מקור")
-            val target = timedResolve(ac, job.target, "יעד")
-            Pair2(source, target)
+        // A regular account that cannot find a chat fails the run as before; a bot that cannot (or not within a
+        // minute) leaves the job, which goes on with the others. Nobody left: the job stops (NoSenderSeesSource).
+        val found: List<Pair2?> = accounts.map { ac ->
+            if (!ac.account.isBot) {
+                Pair2(timedResolve(ac, job.source, "מקור"), timedResolve(ac, job.target, "יעד"))
+            } else {
+                withTimeoutOrNull(BOT_RESOLVE_MS) {
+                    runCatching { Pair2(timedResolve(ac, job.source, "מקור"), timedResolve(ac, job.target, "יעד")) }
+                        // The job's own cancellation is not a chat the bot cannot find.
+                        .onFailure { if (it is kotlinx.coroutines.CancellationException) currentCoroutineContext().ensureActive() }
+                        .getOrNull()
+                }
+            }
         }
+        accounts.forEachIndexed { i, ac ->
+            if (found[i] == null) log.warn("[$tag · ${ac.tag}] הבוט לא מוצא את המקור או את היעד — יוצא מהמשימה")
+        }
+        val stay = dropBotsThatCannotSee(found.map { it != null }, accounts.map { it.account.isBot })
+        if (stay.isEmpty()) throw NoSenderSeesSource()
+        accounts = stay.map { accounts[it] }
+        val chats = stay.map { found[it]!! }
         // An opened chat keeps its loaded messages in TDLib memory, which copying relies on.
         accounts.forEachIndexed { i, ac -> ac.client.openChat(chats[i].source.id) }
         val source = chats[0].source
@@ -253,7 +278,7 @@ class JobRunner(
             ensureActive()
             awaitNotPaused()
             if (last >= latest) {
-                latest = sender.latestServerId(src)?.also { report.latest(it) } ?: latest
+                latest = sender.latestServerId(src, floor = last)?.also { report.latest(it) } ?: latest
                 if (last >= latest) {
                     report.phase("מעודכן — ממתין להודעות חדשות")
                     delay(60_000)
@@ -265,8 +290,15 @@ class JobRunner(
             report.phase("קורא הודעות ${ids.first}–${ids.last}")
             val batch = readIds(sender, src, ids) ?: continue
             if (batch.isEmpty()) {
-                // A run of deleted message ids.
-                last = ids.last
+                // A run of deleted message ids: the position jumps to just before the next existing message (one
+                // search, instead of reading window after window). A failed search passes this window only.
+                val next = if (ids.last < latest) {
+                    withTimeoutOrNull(READ_STUCK_MS) { sender.nextServerIdAfter(src, ids.last, latest) } ?: ScanResult.Failed
+                } else {
+                    ScanResult.Failed
+                }
+                last = afterEmptyWindow(ids.last, latest, next)
+                if (last > ids.last) log.info("[$tag] מספרים ${ids.first}–${last} לא קיימים במקור — קופץ להודעה ${last + 1}")
                 store.saveProgress(job.id) { it.copy(lastId = last) }
                 report.position(last)
                 continue
@@ -457,7 +489,7 @@ class JobRunner(
             var p = store.progress(job.id)
             report.position(p.lastId)
             if (p.waveEnd <= p.lastId) {
-                val latest = accounts[0].latestServerId(chats[0].source.id)?.also { report.latest(it) }
+                val latest = accounts[0].latestServerId(chats[0].source.id, floor = p.lastId)?.also { report.latest(it) }
                 if (latest == null) {
                     report.phase("שגיאת רשת — מנסה שוב")
                     delay(30_000)
@@ -467,6 +499,22 @@ class JobRunner(
                     report.phase("מעודכן — ממתין להודעות חדשות")
                     delay(60_000)
                     continue
+                }
+                // Deleted ids ahead: the wave opens at the next existing message (a failed search opens it as before).
+                val next = withTimeoutOrNull(READ_STUCK_MS) {
+                    accounts[0].nextServerIdAfter(chats[0].source.id, p.lastId, latest)
+                } ?: ScanResult.Failed
+                val jumpTo = afterEmptyWindow(p.lastId, latest, next)
+                if (jumpTo > p.lastId) {
+                    log.info("[$tag] מספרים ${p.lastId + 1}–$jumpTo לא קיימים במקור — קופץ להודעה ${jumpTo + 1}")
+                    store.saveProgress(job.id) { it.copy(lastId = jumpTo) }
+                    report.position(jumpTo)
+                    p = store.progress(job.id)
+                    if (jumpTo >= latest) {
+                        report.phase("מעודכן — ממתין להודעות חדשות")
+                        delay(60_000)
+                        continue
+                    }
                 }
                 val size = sliceSize(job.perMinuteLimit)
                 val ws = p.lastId + 1
@@ -590,6 +638,8 @@ class JobRunner(
     /** Account [i] works slice [slice] (its messages [rs]..[re]) from where the slice got to, by anyone. */
     private suspend fun rangeWorker(i: Int, slice: Int, chats: Pair2, rs: Long, re: Long): SliceEnd {
         val ac = accounts[i]
+        // A bot hands a slice it cannot read to a regular account; with bots only there is none, so it reads like one.
+        val handToRegular = ac.account.isBot && accounts.any { !it.account.isBot }
         var last = maxOf(rs - 1, store.progress(job.id).workerLast[slice] ?: 0)
         while (last < re) {
             awaitNotPaused()
@@ -606,13 +656,13 @@ class JobRunner(
             val inRange = read.getOrElse { e ->
                 log.error("[$tag · ${ac.tag}] קריאת הודעות נכשלה: ${e.message}")
                 // A bot that cannot read the source never will: the slice goes to a regular account.
-                if (ac.account.isBot) return SliceEnd.Released(System.currentTimeMillis() + READ_STUCK_MS)
+                if (handToRegular) return SliceEnd.Released(System.currentTimeMillis() + READ_STUCK_MS)
                 delay(15_000)
                 null
             } ?: continue
             // A bot that gets nothing back may not see the source: a regular account reads the slice (and passes
             // deleted messages), so nothing is skipped unseen.
-            if (inRange.isEmpty() && ac.account.isBot) {
+            if (inRange.isEmpty() && handToRegular) {
                 log.warn("[$tag · ${ac.tag}] הבוט לא קיבל הודעות ${ids.first}–${ids.last} — החלק עובר לחשבון רגיל")
                 return SliceEnd.Released(System.currentTimeMillis() + READ_STUCK_MS)
             }

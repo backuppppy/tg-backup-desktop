@@ -42,6 +42,17 @@ internal fun pickNextAfter(after: Long, latest: Long, ids: List<Long>): ScanResu
 }
 
 /**
+ * Where the position goes after an id window that ended at [windowEnd] held no message: to just before the next existing
+ * message ([next] found past the window), to [latest] when nothing exists up to it, else (a failed search) to the
+ * window's end as before. A failure never jumps.
+ */
+internal fun afterEmptyWindow(windowEnd: Long, latest: Long, next: ScanResult): Long = when (next) {
+    is ScanResult.Found -> if (next.id > windowEnd) next.id - 1 else windowEnd
+    ScanResult.NoneUpTo -> maxOf(latest, windowEnd)
+    ScanResult.Failed -> windowEnd
+}
+
+/**
  * The smallest existing id after [after], never reading past [latest]. Reads adjacent windows (no holes) of
  * [firstWidth], doubling up to [maxWidth]. [read] returns the ids that exist in a range, or null on failure.
  */

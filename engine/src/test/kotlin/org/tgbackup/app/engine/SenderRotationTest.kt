@@ -140,13 +140,30 @@ class SenderRotationTest {
     }
 
     @Test
+    fun botsOnlyAllowedExceptTakeout() {
+        val user = org.tgbackup.app.data.Account(id = "u", phone = "+1")
+        val bot = org.tgbackup.app.data.Account(id = "b", botToken = "1:x")
+        val bot2 = org.tgbackup.app.data.Account(id = "b2", botToken = "2:y")
+        kotlin.test.assertNull(botRule(listOf(bot, bot2), viaTakeout = false))
+        assertEquals(MSG_BOTS_ONLY_TAKEOUT, botRule(listOf(bot), viaTakeout = true))
+        kotlin.test.assertNull(botRule(listOf(bot, user), viaTakeout = true))
+        kotlin.test.assertNull(botRule(emptyList(), viaTakeout = true))
+    }
+
+    @Test
+    fun dropBotsThatCannotSee() {
+        assertEquals(listOf(0, 2), dropBotsThatCannotSee(found = listOf(true, false, true), isBot = listOf(false, true, true)))
+        assertEquals(emptyList<Int>(), dropBotsThatCannotSee(found = listOf(false, false), isBot = listOf(true, true)))
+        // A regular account stays even when not found: its own resolve throws, as before.
+        assertEquals(listOf(0), dropBotsThatCannotSee(found = listOf(false, false), isBot = listOf(false, true)))
+    }
+
+    @Test
     fun botRules() {
         val user = org.tgbackup.app.data.Account(id = "u", phone = "+1")
         val bot = org.tgbackup.app.data.Account(id = "b", botToken = "1:x")
         kotlin.test.assertNull(botRule(listOf(user, bot), viaTakeout = false))
-        kotlin.test.assertNotNull(botRule(listOf(bot), viaTakeout = false))
         kotlin.test.assertNull(botRule(listOf(user, bot), viaTakeout = true))
-        kotlin.test.assertNotNull(botRule(listOf(bot), viaTakeout = true))
         kotlin.test.assertNull(botRule(listOf(user), viaTakeout = true))
         assertEquals(20, senderLimit(25, isBot = true))
         assertEquals(20, senderLimit(0, isBot = true))

@@ -51,4 +51,10 @@ class CannotPostTest {
         assertEquals("החשבון דנה לא יכול לכתוב ביעד", SenderCannotPost("דנה", isBot = false).reason)
         assertEquals("החשבון דנה לא יכול לכתוב ביעד", SenderCannotPost("דנה", isBot = false).message)
     }
+
+    @Test
+    fun noSenderSeesSourceReason() {
+        assertEquals("אף בוט לא מוצא את המקור או את היעד", NoSenderSeesSource().reason)
+        assertEquals("אף בוט לא מוצא את המקור או את היעד", NoSenderSeesSource().message)
+    }
 }

@@ -75,7 +75,7 @@ class JobManagerTest {
     }
 
     @Test
-    fun startRejectsAJobWithBotsOnly() {
+    fun startAcceptsAJobWithBotsOnly() {
         val dir = dataDir()
         val store = Store(dir)
         store.updateConfig {
@@ -86,7 +86,24 @@ class JobManagerTest {
         }
         val jobs = manager(store, dir)
 
-        assertEquals(MSG_BOT_NEEDS_REGULAR, jobs.start("j1"))
+        assertNull(jobs.start("j1"))
+        assertTrue(jobs.isRunning("j1"))
+        jobs.stop("j1")
+    }
+
+    @Test
+    fun startRejectsABotsOnlyJobWithoutDownload() {
+        val dir = dataDir()
+        val store = Store(dir)
+        store.updateConfig {
+            it.copy(
+                accounts = listOf(org.tgbackup.app.data.Account(id = "b", botToken = "1:x")),
+                jobs = listOf(Job(id = "j1", source = "src", target = "dst", accountIds = listOf("b"), viaTakeout = true)),
+            )
+        }
+        val jobs = manager(store, dir)
+
+        assertEquals(MSG_BOTS_ONLY_TAKEOUT, jobs.start("j1"))
         assertTrue(store.config.value.autoResume.isEmpty())
         assertFalse(jobs.isRunning("j1"))
     }

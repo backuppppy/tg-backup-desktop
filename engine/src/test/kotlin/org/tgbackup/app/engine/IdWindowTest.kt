@@ -113,4 +113,12 @@ class IdWindowTest {
         assertEquals(ScanResult.Found(120), pickNextAfter(after = 100, latest = 500, ids = listOf(95L, 130L, 120L, 100L)))
         assertEquals(ScanResult.Found(150), pickNextAfter(after = 100, latest = 150, ids = listOf(150L, 160L)))
     }
+
+    @Test
+    fun afterEmptyWindowJumps() {
+        assertEquals(177505L, afterEmptyWindow(2950, 268421, ScanResult.Found(177506)))
+        assertEquals(268421L, afterEmptyWindow(2950, 268421, ScanResult.NoneUpTo))
+        assertEquals(2950L, afterEmptyWindow(2950, 268421, ScanResult.Failed))
+        assertEquals(2950L, afterEmptyWindow(2950, 268421, ScanResult.Found(2940)))
+    }
 }
