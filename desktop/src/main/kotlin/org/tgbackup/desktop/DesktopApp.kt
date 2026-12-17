@@ -40,6 +40,7 @@ import org.tgbackup.desktop.remote.RemoteAccessController
 import org.tgbackup.desktop.remote.RemoteAuth
 import org.tgbackup.desktop.remote.TailscaleCli
 import org.tgbackup.desktop.remote.findTailscale
+import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicBoolean
@@ -83,7 +84,7 @@ class DesktopApp(
     private val power: PowerRequests =
         power ?: PowerRequests.forCurrentOs(dir, sleepOverride, log = { log.info(it) }, warn = { log.warn(it) })
     private val sleepGuard = SleepGuard(this.power)
-    private val sleepWatch = SleepWatch(System::currentTimeMillis)
+    private val sleepWatch = SleepWatch(System::currentTimeMillis, awakeClockForCurrentOs())
 
     /** The last power failure logged, so a call retried every tick logs (and reports) it once. */
     private var lastPowerError: String? = null
@@ -179,11 +180,15 @@ class DesktopApp(
                 if (busy.value && !watching) sleepWatch.reset()
                 watching = busy.value
                 delay(sleepWatch.tickMs)
-                if (watching && busy.value) sleepWatch.check().takeIf { it > 0 }?.let(::reportSleep)
+                if (watching && busy.value) sleepWatch.check()?.let(::reportStall)
                 // The guard's own last wanted state, read under its lock: never an older value than the collector's.
                 updateSleepGuard { sleepGuard.retry() }
             }
         }
+
+        // The program's memory, every minute: the log, Sentry on a step up, and the file a crash leaves behind.
+        reportUncleanExit()
+        scope.launch(Dispatchers.IO) { watchMemory() }
 
         // Dims the panel when nobody uses the PC while it is kept awake (the display stays on: see WindowsPowerRequests).
         scope.launch(Dispatchers.IO) {
@@ -260,6 +265,8 @@ class DesktopApp(
             }
             if (done == null) log.warn("סגירת החשבונות לא הסתיימה תוך 15 שניות")
         }
+        // A normal close (the memory loop stopped with the scope): the next start does not report a crash.
+        runCatching { lastMemoryFile.delete() }
     }
 
     /** Runs one guard call; logs the change it made, or the failure. */
@@ -291,20 +298,129 @@ class DesktopApp(
         SentryOnce.exception("power-request|$VERSION|${e::class.java.name}|$msg", e)
     }
 
-    /** The PC slept for [gapMs] although work ran: the log, and Sentry once per version and length. */
-    private fun reportSleep(gapMs: Long) {
-        val minutes = (gapMs + 30_000) / 60_000
+    /**
+     * The program did not run for a while during work: the PC slept, or it was awake and the program froze (short of
+     * memory, Windows pages). The log, and Sentry once per version, kind and length, with the memory at that moment.
+     */
+    private fun reportStall(stall: SleepWatch.Stall) {
+        val minutes = (stall.gapMs + 30_000) / 60_000
         val bucket = when {
             minutes < 10 -> "2-9"
             minutes < 60 -> "10-59"
             minutes < 240 -> "60-239"
             else -> "240+"
         }
-        log.warn("המחשב היה במצב שינה $minutes דקות בזמן שמשימה רצה")
+        val mem = runCatching { ProcessMemory.sample() }.getOrNull()
+        val kind = if (stall.isSleep) "pc-slept" else "pc-froze"
+        if (stall.isSleep) {
+            log.warn("המחשב היה במצב שינה $minutes דקות בזמן שמשימה רצה")
+        } else {
+            log.warn("התוכנה לא רצה $minutes דקות למרות שהמחשב היה ער" + (mem?.let { " — זיכרון: ${it.describe()}" } ?: ""))
+        }
         val keepAwake = prefs.value.value.keepAwake
-        SentryOnce.message("pc-slept|$VERSION|$bucket", "The PC slept while work ran ($bucket min)", SentryLevel.WARNING) { s ->
+        val text = if (stall.isSleep) "The PC slept while work ran ($bucket min)" else "The program froze while the PC was awake ($bucket min)"
+        SentryOnce.message("$kind|$VERSION|$bucket", text, SentryLevel.WARNING) { s ->
             s.setExtra("minutes", minutes.toString())
+            stall.sleptMs?.let { s.setExtra("slept_minutes", ((it + 30_000) / 60_000).toString()) }
             s.setExtra("keepAwake", keepAwake.toString())
+            mem?.let { memoryExtras(s, it) }
+        }
+    }
+
+    private val memoryAlarm by lazy { ProcessMemory.sample().totalRam?.let { MemoryAlarm(it) } }
+    private val copiedCounter = CopiedCounter()
+    private val lastMemoryFile = File(dir, "last-memory.txt")
+    private val startedAt = System.currentTimeMillis()
+
+    /** The size of all accounts' TDLib databases (tdlib/<id>/db): with the message database on, it grows ~2 KB per message read or sent. */
+    private fun tdlibDbBytes(): Long = runCatching {
+        File(dir, "tdlib").listFiles().orEmpty().sumOf { acc ->
+            File(acc, "db").listFiles().orEmpty().filter { it.isFile }.sumOf { it.length() }
+        }
+    }.getOrDefault(0L)
+
+    /** The memory numbers on a Sentry event (MB), with the copies since the program started. */
+    private fun memoryExtras(s: io.sentry.IScope, m: MemSample) {
+        m.privateBytes?.let { s.setExtra("process_mb", (it / MemSample.MB).toString()) }
+        m.nativeBytes?.let { s.setExtra("outside_java_mb", (it / MemSample.MB).toString()) }
+        m.workingSet?.let { s.setExtra("in_ram_mb", (it / MemSample.MB).toString()) }
+        s.setExtra("java_used_mb", (m.heapUsed / MemSample.MB).toString())
+        s.setExtra("java_committed_mb", (m.heapCommitted / MemSample.MB).toString())
+        s.setExtra("java_max_mb", (m.heapMax / MemSample.MB).toString())
+        m.totalRam?.let { s.setExtra("pc_ram_mb", (it / MemSample.MB).toString()) }
+        s.setExtra("copied_since_start", copiedCounter.sinceStart.toString())
+        s.setExtra("tdlib_db_mb", (tdlibDbBytes() / MemSample.MB).toString())
+        s.setExtra("accounts", accounts.clients.value.size.toString())
+        s.setExtra("running_jobs", jobs.statuses.value.values.count { it.running }.toString())
+        s.setExtra("uptime_hours", ((System.currentTimeMillis() - startedAt) / 3_600_000).toString())
+    }
+
+    /**
+     * Every minute: the memory and the copies since the start. Every 30 minutes a log line; a step of the PC's RAM
+     * passed → a warning and Sentry (once per version and step); 20,000 and 200,000 copies → Sentry with the growth per
+     * message, so a fix that works shows as near 0 KB. The latest reading is kept in [lastMemoryFile] for
+     * [reportUncleanExit].
+     */
+    private suspend fun watchMemory() {
+        val first = ProcessMemory.sample()
+        copiedCounter.update(jobs.statuses.value.mapValues { it.value.copiedTotal })
+        var minute = 0
+        val milestones = mutableListOf(20_000L, 200_000L)
+        while (true) {
+            delay(60_000)
+            minute++
+            val m = runCatching { ProcessMemory.sample() }.getOrNull() ?: continue
+            val copied = copiedCounter.update(jobs.statuses.value.mapValues { it.value.copiedTotal })
+            val growth = (m.privateBytes ?: 0) - (first.privateBytes ?: 0)
+            val perMsg = kbPerMessage(growth, copied)
+            val line = "זיכרון: ${m.describe()} | הועתקו מאז ההפעלה ${"%,d".format(copied)}" +
+                (perMsg?.let { " | גידול ~$it KB להודעה" } ?: "")
+            runCatching {
+                lastMemoryFile.writeText("${java.time.Instant.now()}\n${m.privateBytes ?: 0}\n$copied\n${m.totalRam ?: 0}\n")
+            }
+            if (minute % 30 == 0) log.info("$line | מסדי TDLib ${"%,d".format(tdlibDbBytes() / MemSample.MB)}MB")
+            m.privateBytes?.let { priv ->
+                memoryAlarm?.check(priv)?.let { pct ->
+                    log.warn("התוכנה תופסת יותר מ-$pct% מהזיכרון של המחשב — $line")
+                    SentryOnce.message("memory-high|$VERSION|$pct", "The program passed $pct% of the PC's RAM", SentryLevel.WARNING) { s ->
+                        memoryExtras(s, m)
+                        perMsg?.let { s.setExtra("kb_per_copied_message", it.toString()) }
+                    }
+                }
+            }
+            if (milestones.isNotEmpty() && copied >= milestones[0]) {
+                val at = milestones.removeAt(0)
+                SentryOnce.message("memory-per-message|$VERSION|$at", "Memory after $at copies: ${perMsg ?: "?"} KB per message", SentryLevel.INFO) { s ->
+                    memoryExtras(s, m)
+                    s.setExtra("growth_mb", (growth / MemSample.MB).toString())
+                    perMsg?.let { s.setExtra("kb_per_copied_message", it.toString()) }
+                }
+            }
+        }
+    }
+
+    /**
+     * The previous run ended without closing (killed, out of memory, power cut) when its last reading is still on
+     * disk: the log, and Sentry once per version with that reading. [close] deletes the file.
+     */
+    private fun reportUncleanExit() {
+        val lines = runCatching { lastMemoryFile.readLines() }.getOrNull() ?: return
+        runCatching { lastMemoryFile.delete() }
+        val at = lines.getOrNull(0).orEmpty()
+        val priv = lines.getOrNull(1)?.toLongOrNull() ?: 0
+        val copied = lines.getOrNull(2)?.toLongOrNull() ?: 0
+        val ram = lines.getOrNull(3)?.toLongOrNull() ?: 0
+        log.warn("ההפעלה הקודמת הסתיימה בלי סגירה רגילה (מדידה אחרונה $at: תהליך ${"%,d".format(priv / MemSample.MB)}MB, הועתקו ${"%,d".format(copied)})")
+        val big = ram > 0 && priv * 2 >= ram
+        SentryOnce.message(
+            "unclean-exit|$VERSION|${if (big) "big-memory" else "normal-memory"}",
+            "The previous run ended without closing" + if (big) " (memory over half the RAM)" else "",
+            SentryLevel.WARNING,
+        ) { s ->
+            s.setExtra("last_reading", at)
+            s.setExtra("process_mb", (priv / MemSample.MB).toString())
+            s.setExtra("copied_since_start", copied.toString())
+            s.setExtra("pc_ram_mb", (ram / MemSample.MB).toString())
         }
     }
 }
