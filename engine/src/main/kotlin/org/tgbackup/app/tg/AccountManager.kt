@@ -118,7 +118,8 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
      * Refreshes each of [ids] (already opened by [beginRefresh]) one by one, and always finishes its gate entry,
      * also on an error or a cancellation (an id not reached is finished as [RefreshResult.Skipped]). An id for which
      * [isBusy] is true when its turn comes (a job started using it meanwhile) is skipped, so a user start never waits
-     * for the rest of the queue.
+     * for the rest of the queue. [onStep] is called under this manager's mutex: keep it short and non-blocking, and
+     * never call back into this [AccountManager] from it. An exception from it is logged and ignored.
      */
     suspend fun runRefresh(
         ids: List<String>,
@@ -151,6 +152,17 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             }
         }
         return results
+    }
+
+    /** Runs a reporting callback; a failure in it is logged and never breaks the refresh. */
+    internal inline fun safeStep(block: () -> Unit) {
+        try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            log.warn("🔄 דיווח שלב נכשל: ${e.message ?: e::class.simpleName}")
+        }
     }
 
     fun memorySample(): String = memory()
@@ -198,8 +210,8 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
 
         log.info("[${old.tag}] 🔄 רענון — סיבה: $reason | ${old.usage.describe(now)} | זיכרון לפני: ${memory()}")
         old.setRefreshStep("סוגר")
-        onStep("🔄 רענון: סוגר את ${old.tag} ($k/$n)")
-        if (!old.closeForRefresh(CLOSE_WAIT_MS, onWaiting = { onStep("🔄 רענון: ממתין לסגירת ${old.tag}") })) {
+        safeStep { onStep("🔄 רענון: סוגר את ${old.tag} ($k/$n)") }
+        if (!old.closeForRefresh(CLOSE_WAIT_MS, onWaiting = { safeStep { onStep("🔄 רענון: ממתין לסגירת ${old.tag}") } })) {
             // Its auth now says it is stuck (and it is never ready again), so the step label is dropped.
             old.setRefreshStep(null)
             reportStuck(old.tag, id)
@@ -218,7 +230,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             AccountClient(old.account, dirFor(id), log, old.chatCacheSnapshot()).also {
                 created = it
                 it.setRefreshStep("פותח מחדש")
-                onStep("🔄 רענון: פותח מחדש את ${old.tag}")
+                safeStep { onStep("🔄 רענון: פותח מחדש את ${old.tag}") }
                 it.start()
                 _clients.value = _clients.value + (id to it)
             }
@@ -242,7 +254,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
         log.info("[${fresh.tag}] 🔄 נסגר אחרי $closedSec שנ', נפתח מחדש")
 
         fresh.setRefreshStep("ממתין לחיבור")
-        onStep("🔄 רענון: ממתין לחיבור ${fresh.tag}")
+        safeStep { onStep("🔄 רענון: ממתין לחיבור ${fresh.tag}") }
         val ready = try {
             withTimeoutOrNull(300_000) { fresh.awaitReady() } != null
         } finally {

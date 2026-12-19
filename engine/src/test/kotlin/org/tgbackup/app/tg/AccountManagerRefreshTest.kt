@@ -32,6 +32,20 @@ class AccountManagerRefreshTest {
     }
 
     @Test
+    fun throwingOnStepDoesNotBreakRefresh() = runBlocking {
+        val m = manager()
+        assertEquals(listOf("zz"), m.beginRefresh(listOf("zz")))
+        val r = withTimeout(5_000) { m.runRefresh(listOf("zz"), "x", onStep = { error("boom") }) }
+        assertEquals(mapOf("zz" to RefreshResult.Skipped), r)
+        assertFalse(m.gate.inProgress("zz"))
+        // onStep is not reached for an unknown account, so safeStep is checked directly.
+        var after = false
+        m.safeStep { error("boom") }
+        m.safeStep { after = true }
+        assertTrue(after)
+    }
+
+    @Test
     fun runRefreshSkipsBusyAccount() = runBlocking {
         val dir = Files.createTempDirectory("refresh").toFile()
         val log = LogBus(dir)
