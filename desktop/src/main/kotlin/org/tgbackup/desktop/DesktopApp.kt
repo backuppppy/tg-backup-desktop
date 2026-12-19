@@ -89,7 +89,7 @@ class DesktopApp(
     /** The last power failure logged, so a call retried every tick logs (and reports) it once. */
     private var lastPowerError: String? = null
     val store = Store(dir)
-    val accounts = AccountManager(dir, log)
+    val accounts = AccountManager(dir, log) { runCatching { ProcessMemory.sample().describe() }.getOrDefault("") }
     val exports = ExportManager(dir, accounts, log)
     val jobs = JobManager(store, accounts, log, scope) { exports }
     /** Start with Windows, keep awake and the phone access (Settings). */
@@ -378,7 +378,10 @@ class DesktopApp(
             runCatching {
                 lastMemoryFile.writeText("${java.time.Instant.now()}\n${m.privateBytes ?: 0}\n$copied\n${m.totalRam ?: 0}\n")
             }
-            if (minute % 30 == 0) log.info("$line | מסדי TDLib ${"%,d".format(tdlibDbBytes() / MemSample.MB)}MB")
+            if (minute % 30 == 0) {
+                log.info("$line | מסדי TDLib ${"%,d".format(tdlibDbBytes() / MemSample.MB)}MB")
+                accounts.usageLine().takeIf { it.isNotEmpty() }?.let { log.info(it) }
+            }
             m.privateBytes?.let { priv ->
                 memoryAlarm?.check(priv)?.let { pct ->
                     log.warn("התוכנה תופסת יותר מ-$pct% מהזיכרון של המחשב — $line")

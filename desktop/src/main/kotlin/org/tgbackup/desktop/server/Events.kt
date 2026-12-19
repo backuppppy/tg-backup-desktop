@@ -144,7 +144,7 @@ class Events(private val app: DesktopApp) {
                             if (client == null) {
                                 flowOf(accountState(acc.id, null))
                             } else {
-                                combine(client.auth, client.lastError) { auth, err -> accountState(acc.id, auth, err) }
+                                combine(client.auth, client.lastError, client.refreshStep) { auth, err, step -> accountState(acc.id, auth, err, step) }
                             }
                         },
                     ) { it.toList() }
