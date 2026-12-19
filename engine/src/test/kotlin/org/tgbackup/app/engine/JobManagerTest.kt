@@ -1225,4 +1225,25 @@ class JobManagerTest {
         // The other account did: flagged.
         assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage(), busyUsage()), listOf("A", "B"), t, listOf("a", "b")))
     }
+
+    @Test
+    fun aStuckAccountNeverStopsAJobForARule() {
+        val regular = org.tgbackup.app.data.Account(id = "a")
+        val bot = org.tgbackup.app.data.Account(id = "b", botToken = "1:x")
+
+        // "בלי הורדה" with its regular account stuck: the round fails and restarts, it is not stopped.
+        val stuck = roundDecision(listOf(regular, bot), usable = setOf("b"), viaTakeout = true)
+        assertNull(stuck.stop)
+        assertTrue(stuck.error != null)
+        // Every account stuck: the same.
+        assertNull(roundDecision(listOf(regular, bot), usable = emptySet(), viaTakeout = false).stop)
+        assertTrue(roundDecision(listOf(regular, bot), usable = emptySet(), viaTakeout = false).error != null)
+        // Nothing stuck: goes on; a job configured with bots only in "בלי הורדה" is still stopped by the rule.
+        assertEquals(RoundDecision(), roundDecision(listOf(regular, bot), usable = setOf("a", "b"), viaTakeout = true))
+        assertEquals(MSG_BOTS_ONLY_TAKEOUT, roundDecision(listOf(bot), usable = setOf("b"), viaTakeout = true).stop)
+        // A regular account still free with bots in "בלי הורדה": goes on.
+        assertEquals(RoundDecision(), roundDecision(listOf(regular, bot), usable = setOf("a"), viaTakeout = true))
+        // No client at all: the old error.
+        assertEquals("אף אחד מהחשבונות של המשימה לא מוגדר עם API ID", roundDecision(emptyList(), emptySet(), false).error)
+    }
 }

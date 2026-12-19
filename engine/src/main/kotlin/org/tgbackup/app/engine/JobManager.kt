@@ -430,14 +430,18 @@ class JobManager(
                     }
                     accounts.awaitIdle(current.accountIds)
                     // Regular accounts first: the first one reads the source (with bots only, a bot reads it).
-                    val clients = skipStuck(label, current.accountIds, stuckWarned).mapNotNull { accounts[it] }.sortedBy { it.account.isBot }
-                    if (clients.isEmpty()) error("אף אחד מהחשבונות של המשימה לא מוגדר עם API ID")
+                    val all = current.accountIds.mapNotNull { accounts[it] }
+                    val usable = skipStuck(label, current.accountIds, stuckWarned).toSet()
+                    val decision = roundDecision(all.map { it.account }, usable, current.viaTakeout)
                     // A rule a restart cannot fix (bots only in "בלי הורדה") stops the job with its reason.
-                    val rule = botRule(clients.map { it.account }, current.viaTakeout)
-                    if (rule != null) {
-                        stopFor(jobId, label, rule)
+                    if (decision.stop != null) {
+                        stopFor(jobId, label, decision.stop)
                         break
                     }
+                    // Nobody left, or only bots in "בלי הורדה" once the stuck accounts are out: tried again (a restart
+                    // of the program may free them), never a stop.
+                    decision.error?.let { error(it) }
+                    val clients = all.filter { it.account.id in usable }.sortedBy { it.account.isBot }
                     log.info("[$label] מתחיל…")
                     val clearStartFrom = {
                         store.updateConfig { c ->
@@ -782,6 +786,23 @@ class JobManager(
 
 /** The most of one clock segment that counts as run time, in run ticks: anything longer is the PC asleep. */
 private const val MAX_TICKS_PER_SEGMENT = 2
+
+/** What a run's round does with its accounts: stop for a rule ([stop]), fail and restart ([error]), or go on (both null). */
+internal data class RoundDecision(val stop: String? = null, val error: String? = null)
+
+/**
+ * The rule that stops a job is judged on all its configured accounts ([all]); the stuck ones (not in [usable]) are
+ * left out only after it, so a stuck account never stops a job: with nobody (or only bots in "בלי הורדה") left, the
+ * round fails and restarts.
+ */
+internal fun roundDecision(all: List<org.tgbackup.app.data.Account>, usable: Set<String>, viaTakeout: Boolean): RoundDecision {
+    if (all.isEmpty()) return RoundDecision(error = "אף אחד מהחשבונות של המשימה לא מוגדר עם API ID")
+    botRule(all, viaTakeout)?.let { return RoundDecision(stop = it) }
+    val left = all.filter { it.id in usable }
+    if (left.isEmpty()) return RoundDecision(error = "כל החשבונות של המשימה תקועים מאז רענון")
+    if (botRule(left, viaTakeout) != null) return RoundDecision(error = "החשבון הרגיל של המשימה תקוע מאז רענון — $MSG_BOTS_ONLY_TAKEOUT")
+    return RoundDecision()
+}
 
 /** The reason of a running job's refresh, in the log and in AccountManager.runRefresh. */
 private const val PERIODIC_REASON = "12 שעות עבודה"
