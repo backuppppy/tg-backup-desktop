@@ -929,6 +929,7 @@ class JobManagerTest {
         refreshPeriodic = { _, ids, reason ->
             calls.add(ids to reason)
             block()
+            ids.associateWith { RefreshResult.Done }
         }
         return calls
     }
@@ -1102,5 +1103,109 @@ class JobManagerTest {
         assertEquals(1, calls.size)
         assertEquals("עצור", jobs.status().phase)
         assertFalse("j1" in jobs.refreshWanted)
+    }
+
+    @Test
+    fun aStuckAccountDoesNotReachTheRunner() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val am = AccountManager(dir, log)
+        am.gate.begin("a")
+        am.gate.finish("a", RefreshResult.Stuck)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log, accounts = am)
+
+        val warned = HashSet<String>()
+        assertEquals(listOf("b"), jobs.skipStuck("j1", listOf("a", "b"), warned))
+        assertEquals(listOf("b"), jobs.skipStuck("j1", listOf("a", "b"), warned))
+        val line = "[j1] 🔄 החשבון a תקוע מאז רענון — המשימה ממשיכה בלעדיו עד הפעלה מחדש של התוכנה"
+        assertEquals(1, log.entries.value.count { it.msg == line }, "once per run")
+
+        // A run takes it out as well: with no other account left, the usual error path ("מפעיל מחדש בעוד 15 שנ'").
+        val store2Dir = dataDir()
+        val log2 = LogBus(store2Dir)
+        val am2 = AccountManager(store2Dir, log2)
+        am2.gate.begin("a")
+        am2.gate.finish("a", RefreshResult.Stuck)
+        val store2 = Store(store2Dir)
+        store2.updateConfig { it.copy(jobs = listOf(Job(id = "j1", source = "src", target = "dst", accountIds = listOf("a")))) }
+        val jobs2 = manager(store2, store2Dir, log = log2, accounts = am2)
+        assertNull(jobs2.start("j1"))
+        waitUntil("the run left the stuck account out", timeoutMs = 20_000) {
+            log2.entries.value.any { it.msg == line } && jobs2.status().phase == "שגיאה — מפעיל מחדש בעוד 15 שנ'"
+        }
+        jobs2.stop("j1")
+    }
+
+    @Test
+    fun aFailedPeriodicRefreshDoesNotEndTheRun() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val store = storeWithTwoAccountJob(dir)
+        val jobs = manager(store, dir, log = log)
+        jobs.beginAccounts = { it }
+        jobs.refreshPeriodic = { _, _, _ -> error("boom") }
+        val atSafePoint = AtomicInteger()
+        jobs.beforeRunner = { id ->
+            atSafePoint.incrementAndGet()
+            if (id in jobs.refreshWanted) throw RefreshPoint()
+        }
+
+        jobs.refreshWanted.add("j1")
+        assertNull(jobs.start("j1"))
+
+        waitUntil("the run went on after the failed refresh", timeoutMs = 10_000) { atSafePoint.get() >= 2 }
+        assertTrue(jobs.isRunning("j1"))
+        assertTrue("j1" in store.config.value.autoResume)
+        assertFalse("j1" in jobs.refreshWanted)
+        assertTrue(jobs.periodicAttemptAt["j1"] != null, "the back-off applies")
+        assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 רענון נכשל: boom — ממשיך" })
+        jobs.stop("j1")
+    }
+
+    @Test
+    fun noAccountRefreshedSaysSoAndLogsNoResume() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        val calls = jobs.recordPeriodic()
+        jobs.beginAccounts = { emptyList() }
+
+        runBlocking { jobs.refreshAtSafePoint("j1", "j1", listOf("a", "b")) }
+        assertTrue(calls.isEmpty())
+        assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 אין חשבון שהתרענן — ממשיך" })
+        assertTrue(log.entries.value.none { "רענון הושלם" in it.msg })
+        assertTrue(jobs.periodicAttemptAt["j1"] != null)
+
+        // Begun, but none Done (skipped, failed or stuck).
+        jobs.beginAccounts = { it }
+        jobs.refreshPeriodic = { _, ids, _ -> ids.associateWith { RefreshResult.Skipped } }
+        runBlocking { jobs.refreshAtSafePoint("j1", "j1", listOf("a", "b")) }
+        assertEquals(2, log.entries.value.count { it.msg == "[j1] 🔄 אין חשבון שהתרענן — ממשיך" })
+
+        jobs.reporter("j1").copied()
+        assertTrue(log.entries.value.none { "🔄 חזרה לפעילות" in it.msg })
+    }
+
+    @Test
+    fun aLongRefreshIsNotGivenUpAsAStaleFlag() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        val t = 100_000_000L
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t))
+        val inRefresh = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        jobs.recordPeriodic {
+            inRefresh.complete(Unit)
+            release.await()
+        }
+        val refresh = scope.async { jobs.refreshAtSafePoint("j1", "j1", listOf("a")) }
+        waitUntil("the refresh runs") { inRefresh.isCompleted }
+        // Ticks more than two hours after the flag, while the refresh still runs: no give-up line, no new flag.
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_300_000))
+        assertFalse("j1" in jobs.refreshWanted)
+        release.complete(Unit)
+        runBlocking { refresh.await() }
+        assertTrue(log.entries.value.none { "רענון בוטל" in it.msg })
     }
 }

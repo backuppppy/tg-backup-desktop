@@ -6,7 +6,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -133,6 +135,8 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
         var anyDone = false
         try {
             for (id in ids.distinct()) {
+                // A cancelled caller (a stop) ends after the account in hand: the rest finish Skipped below.
+                if (!currentCoroutineContext().isActive) break
                 remaining.remove(id) // from here on [refreshOne] finishes it
                 val k = ids.indexOf(id) + 1
                 val result = withContext(NonCancellable) { refreshOne(id, reason, isBusy, wants, onStep, k, ids.size) }

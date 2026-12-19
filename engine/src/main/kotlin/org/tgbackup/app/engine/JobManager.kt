@@ -23,6 +23,7 @@ import org.tgbackup.app.export.ExportManager
 import org.tgbackup.app.tg.AccountManager
 import org.tgbackup.app.tg.AccountUsage
 import org.tgbackup.app.tg.RefreshPolicy
+import org.tgbackup.app.tg.RefreshResult
 import org.tgbackup.app.tg.notFresh
 import org.tgbackup.app.tg.periodicDue
 import java.util.concurrent.ConcurrentHashMap
@@ -134,7 +135,7 @@ class JobManager(
      * Refreshes the running job [jobId]'s accounts, already begun by [beginAccounts], at its safe point. The job itself
      * holds them (another job's start is refused on them), so none is busy. A test replaces it.
      */
-    internal var refreshPeriodic: suspend (String, List<String>, String) -> Unit = { jobId, ids, reason ->
+    internal var refreshPeriodic: suspend (String, List<String>, String) -> Map<String, RefreshResult> = { jobId, ids, reason ->
         accounts.runRefresh(ids, reason, isBusy = { false }, wants = RefreshPolicy::notFresh, onStep = { step ->
             // Under the account manager's mutex: only the card. A stopped or deleted job's card is not touched.
             if (isRunning(jobId) && jobId in _statuses.value) setStatus(jobId) { it.copy(phase = step) }
@@ -152,6 +153,18 @@ class JobManager(
 
     /** Per job: when its periodic refresh ended, until its first copy after it (one log line). */
     private val resumeSince = ConcurrentHashMap<String, Long>()
+
+    /**
+     * [ids] without the accounts whose refresh got stuck: their old client stays in the map but never gets ready again,
+     * and a runner would wait for it forever. Each one is logged once per run ([warned] is the run's).
+     */
+    internal fun skipStuck(label: String, ids: List<String>, warned: MutableSet<String>): List<String> = ids.filter { id ->
+        if (!accounts.gate.isStuck(id)) return@filter true
+        if (warned.add(id)) {
+            log.warn("[$label] 🔄 החשבון ${accounts[id]?.tag?.ifBlank { null } ?: id} תקוע מאז רענון — המשימה ממשיכה בלעדיו עד הפעלה מחדש של התוכנה")
+        }
+        false
+    }
 
     /** Called at the head of each round of a run, before its runner; a test throws [RefreshPoint] here as a runner would. */
     internal var beforeRunner: suspend (String) -> Unit = {}
@@ -256,15 +269,20 @@ class JobManager(
      */
     internal suspend fun refreshAtSafePoint(jobId: String, label: String, accountIds: List<String>, memory: RunMemory? = null) {
         val t0 = wallClock()
-        // From here on the safe point came: the give-up timer does not apply.
+        // From here on the safe point came: the flag and the give-up timer are done with, and the clock's check does
+        // not flag the job again during the refresh (its accounts still have their old usage).
+        refreshWanted.remove(jobId)
         wantedSince.remove(jobId)
+        periodicAttemptAt[jobId] = t0
         log.info("[$label] 🔄 זיכרון לפני רענון: ${runCatching { accounts.memorySample() }.getOrElse { "?" }}")
+        var anyDone = false
         try {
             val begun = synchronized(clockLock) { beginAccounts(accountIds) }
-            if (begun.isNotEmpty()) refreshPeriodic(jobId, begun, PERIODIC_REASON)
+            if (begun.isNotEmpty()) anyDone = refreshPeriodic(jobId, begun, PERIODIC_REASON).values.any { it == RefreshResult.Done }
         } finally {
             periodicAttemptAt[jobId] = wallClock()
             refreshWanted.remove(jobId)
+            wantedSince.remove(jobId)
         }
         // A stop or a delete during the refresh: the run ends without "going on".
         currentCoroutineContext().ensureActive()
@@ -273,6 +291,10 @@ class JobManager(
         if (jobId in _statuses.value) {
             val phase = if (pauseFlags[jobId]?.value == true) "מושהה" else "🔄 רענון: ממשיך…"
             setStatus(jobId) { it.copy(phase = phase) }
+        }
+        if (!anyDone) {
+            log.info("[$label] 🔄 אין חשבון שהתרענן — ממשיך")
+            return
         }
         val secs = (wallClock() - t0) / 1000
         log.info("[$label] 🔄 רענון הושלם ב-$secs שנ' — ממשיך מהודעה ${store.progress(jobId).lastId}")
@@ -385,6 +407,8 @@ class JobManager(
         }
         // Limits, FloodWaits and hot accounts outlive each runner the loop builds (a restart, a refresh).
         val memory = RunMemory()
+        // Stuck accounts already logged in this run.
+        val stuckWarned = HashSet<String>()
         try {
             while (isActive) {
                 val current = store.config.value.jobs.firstOrNull { it.id == jobId } ?: break
@@ -402,7 +426,7 @@ class JobManager(
                     }
                     accounts.awaitIdle(current.accountIds)
                     // Regular accounts first: the first one reads the source (with bots only, a bot reads it).
-                    val clients = current.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }
+                    val clients = skipStuck(label, current.accountIds, stuckWarned).mapNotNull { accounts[it] }.sortedBy { it.account.isBot }
                     if (clients.isEmpty()) error("אף אחד מהחשבונות של המשימה לא מוגדר עם API ID")
                     // A rule a restart cannot fix (bots only in "בלי הורדה") stops the job with its reason.
                     val rule = botRule(clients.map { it.account }, current.viaTakeout)
@@ -446,7 +470,15 @@ class JobManager(
                     throw e
                 } catch (e: RefreshPoint) {
                     // The runner left at a safe point: refresh the job's accounts, then the loop builds a new runner.
-                    refreshAtSafePoint(jobId, label, current.accountIds, memory)
+                    // A failed refresh does not end the run either: the next runner is built as usual.
+                    try {
+                        refreshAtSafePoint(jobId, label, current.accountIds, memory)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Throwable) {
+                        SentryOnce.exception("periodic-refresh|$jobId|${e::class.java.name}|${e.message}", e) { s -> s.setTag("job", label) }
+                        log.error("[$label] 🔄 רענון נכשל: ${e.message ?: e::class.simpleName} — ממשיך")
+                    }
                 } catch (e: SenderCannotPost) {
                     // A restart cannot give the sender the right to post: the job stops with the reason.
                     stopFor(jobId, label, e.reason)
