@@ -102,6 +102,8 @@ class JobRunner(
     private val report: JobReporter,
     /** Limits, FloodWaits, hot and stuck accounts and the bot's last probe, kept across this job's runners (before [clearStartFrom]: callers pass that one as a trailing lambda). */
     private val memory: RunMemory = RunMemory(),
+    /** Whether a refresh of the job's TDLib instances waits for a safe point (see [safePoint]). */
+    private val refreshWanted: () -> Boolean = { false },
     private val clearStartFrom: () -> Unit,
 ) {
     /**
@@ -128,6 +130,8 @@ class JobRunner(
     private companion object {
         /** Fast mode: a FloodWait longer than this hands the rest of the account's slice to a free account. */
         const val FAST_HAND_OFF_SEC = 60
+        /** A safe point waits this long for the discarded prefetches; after that it is not safe yet. */
+        const val CLEANUP_WAIT_MS = 120_000L
 
         /** Ordered mode reads this many ids at a time. */
         const val ORDERED_WINDOW = 50
@@ -313,6 +317,22 @@ class JobRunner(
         return Result.success(chat)
     }
 
+    /**
+     * A safe point: with a refresh wanted, waits up to [CLEANUP_WAIT_MS] for the discarded prefetches, then leaves the run
+     * ([RefreshPoint]) when no account has a send in flight. Otherwise the run goes on and tries again at the next one.
+     */
+    private suspend fun safePoint() {
+        if (!refreshWanted()) return
+        val idle = withTimeoutOrNull(CLEANUP_WAIT_MS) {
+            cleanup.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
+            true
+        } ?: false
+        if (exitForRefresh(true, accounts.all { it.isQuiet() }, idle)) {
+            log.info("[$tag] 🔄 נקודה בטוחה — עוצר זמנית התחלת פעולות חדשות")
+            throw RefreshPoint()
+        }
+    }
+
     private suspend fun awaitNotPaused() {
         if (paused.value) {
             report.phase("מושהה")
@@ -345,6 +365,8 @@ class JobRunner(
             while (true) {
                 ensureActive()
                 awaitNotPaused()
+                // Safe: the last batch's reads were awaited, its prefetches discarded and its position saved.
+                safePoint()
                 if (last >= latest) {
                     latest = maxOf(latest, newerLatest(sender, src, last)?.also { report.latest(it) } ?: latest)
                     if (last >= latest) {
@@ -556,6 +578,8 @@ class JobRunner(
         while (true) {
             ensureActive()
             awaitNotPaused()
+            // Safe: the last wave's workers were all awaited, and each slice's position is saved (workerLast).
+            safePoint()
             var p = store.progress(job.id)
             report.position(p.lastId)
             if (p.waveEnd <= p.lastId) {

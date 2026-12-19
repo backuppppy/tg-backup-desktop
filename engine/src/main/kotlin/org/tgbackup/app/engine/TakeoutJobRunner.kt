@@ -72,6 +72,8 @@ class TakeoutJobRunner(
     private val report: JobReporter,
     /** The per-minute limiters, kept across this job's runners (before [clearStartFrom]: callers pass that one as a trailing lambda). */
     private val memory: RunMemory = RunMemory(),
+    /** Whether a refresh of the job's TDLib instances waits for a safe point (see [safePoint]). */
+    private val refreshWanted: () -> Boolean = { false },
     private val clearStartFrom: () -> Unit,
 ) {
     private val tag = job.name.ifBlank { job.id }
@@ -173,6 +175,8 @@ class TakeoutJobRunner(
         while (true) {
             coroutineContext.ensureActive()
             awaitNotPaused()
+            // Safe: nothing runs beside this loop, and every message handled so far is saved (lastId).
+            safePoint()
             report.phase("סורק הודעות אחרי $last")
             val batch = try {
                 w.copier.historyAfter(w.src, last.toInt())
@@ -251,6 +255,8 @@ class TakeoutJobRunner(
         while (true) {
             coroutineContext.ensureActive()
             awaitNotPaused()
+            // Safe: the last wave's workers were all awaited, and each slice's position is saved (workerLast).
+            safePoint()
             var p = store.progress(job.id)
             report.position(p.lastId)
             var latestKnown = 0L
@@ -815,6 +821,15 @@ class TakeoutJobRunner(
         } finally {
             if (fileId != 0) runCatching { account.deleteLocal(fileId) }
             copy?.parentFile?.deleteRecursively()
+        }
+    }
+
+    /** A safe point: with a refresh wanted, leaves the run ([RefreshPoint]) when no account has a send in flight. */
+    private fun safePoint() {
+        if (!refreshWanted()) return
+        if (exitForRefresh(true, (regular + bots).all { it.isQuiet() }, true)) {
+            log.info("[$tag] 🔄 נקודה בטוחה — עוצר זמנית התחלת פעולות חדשות")
+            throw RefreshPoint()
         }
     }
 
