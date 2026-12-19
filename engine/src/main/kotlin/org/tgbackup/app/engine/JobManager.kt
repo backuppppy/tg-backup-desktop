@@ -223,7 +223,7 @@ class JobManager(
         job?.accountIds?.forEach { accounts[it]?.usage?.addWork(counted) }
         if (goOn && job != null) {
             val clients = job.accountIds.mapNotNull { accounts[it] }
-            runCatching { periodicTick(jobId, job.name.ifBlank { job.id }, clients.map { it.usage }, clients.map { it.tag }, now) }
+            runCatching { periodicTick(jobId, job.name.ifBlank { job.id }, clients.map { it.usage }, clients.map { it.tag }, now, clients.map { it.account.id }) }
                 .onFailure { e -> log.warn("[$jobId] 🔄 בדיקת רענון נכשלה: ${e.message}") }
         }
         store.saveProgress(jobId) { it.copy(runMillis = it.runMillis + counted) }
@@ -235,9 +235,12 @@ class JobManager(
     /**
      * The running job's periodic check, on each clock tick: a flag that found no safe point in [WANTED_GIVE_UP_MS] is
      * dropped (tried again after the back-off); otherwise the job is flagged once one of its accounts did 12 hours of
-     * work. Returns true when it flagged the job now.
+     * work. An account whose refresh got stuck (by [ids], index for index with [usages]) never counts: it cannot be
+     * refreshed until the program restarts, and each flag rebuilds the runner. Returns true when it flagged the job now.
      */
-    internal fun periodicTick(jobId: String, label: String, usages: List<AccountUsage>, tags: List<String>, now: Long): Boolean {
+    internal fun periodicTick(
+        jobId: String, label: String, usages: List<AccountUsage>, tags: List<String>, now: Long, ids: List<String>? = null,
+    ): Boolean {
         if (jobId in refreshWanted) {
             val since = wantedSince.getOrPut(jobId) { now }
             if (now - since >= WANTED_GIVE_UP_MS) {
@@ -248,7 +251,8 @@ class JobManager(
             }
             return false
         }
-        if (!RefreshPolicy.periodicDue(usages, now, periodicAttemptAt[jobId] ?: 0)) return false
+        val counted = if (ids == null) usages else usages.filterIndexed { i, _ -> !accounts.gate.isStuck(ids[i]) }
+        if (!RefreshPolicy.periodicDue(counted, now, periodicAttemptAt[jobId] ?: 0)) return false
         wantedSince[jobId] = now
         refreshWanted.add(jobId)
         log.info("[$label] 🔄 רענון נדרש — סיבה: $PERIODIC_REASON | חשבונות: ${tags.joinToString()}")

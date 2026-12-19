@@ -1208,4 +1208,21 @@ class JobManagerTest {
         runBlocking { refresh.await() }
         assertTrue(log.entries.value.none { "רענון בוטל" in it.msg })
     }
+
+    @Test
+    fun aStuckAccountNeverFlagsAPeriodicRefresh() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val am = AccountManager(dir, log)
+        am.gate.begin("a")
+        am.gate.finish("a", RefreshResult.Stuck)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log, accounts = am)
+        val t = 100_000_000L
+
+        // Only the stuck account did 12 hours: no flag.
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage(), org.tgbackup.app.tg.AccountUsage(0)), listOf("A", "B"), t, listOf("a", "b")))
+        assertFalse("j1" in jobs.refreshWanted)
+        // The other account did: flagged.
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage(), busyUsage()), listOf("A", "B"), t, listOf("a", "b")))
+    }
 }
