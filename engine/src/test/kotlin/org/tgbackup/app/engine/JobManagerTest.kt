@@ -935,8 +935,8 @@ class JobManagerTest {
     }
 
     private fun busyUsage(createdAt: Long = 0) = org.tgbackup.app.tg.AccountUsage(createdAt).apply {
-        addWork(43_200_000)
-        addHandled(1_000)
+        addWork(org.tgbackup.app.tg.RefreshPolicy.PERIODIC_WORK_MS)
+        addHandled(org.tgbackup.app.tg.RefreshPolicy.PERIODIC_HANDLED.toInt())
     }
 
     @Test
@@ -951,12 +951,12 @@ class JobManagerTest {
         assertTrue("j1" in jobs.refreshWanted)
         assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 רענון נדרש — סיבה: 12 שעות עבודה | חשבונות: A, B" })
 
-        // An attempt was made: the same job is not flagged again for 30 minutes.
+        // An attempt was made: the same job is not flagged again for the backoff.
         jobs.refreshWanted.remove("j1")
         jobs.periodicAttemptAt["j1"] = t
-        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 1_799_999))
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + org.tgbackup.app.tg.RefreshPolicy.PERIODIC_BACKOFF_MS - 1))
         assertFalse("j1" in jobs.refreshWanted)
-        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 1_800_000))
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + org.tgbackup.app.tg.RefreshPolicy.PERIODIC_BACKOFF_MS))
         assertTrue("j1" in jobs.refreshWanted)
     }
 
