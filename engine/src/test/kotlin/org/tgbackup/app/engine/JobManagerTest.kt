@@ -1120,7 +1120,7 @@ class JobManagerTest {
         val line = "[j1] 🔄 החשבון a תקוע מאז רענון — המשימה ממשיכה בלעדיו עד הפעלה מחדש של התוכנה"
         assertEquals(1, log.entries.value.count { it.msg == line }, "once per run")
 
-        // A run takes it out as well: with no other account left, the usual error path ("מפעיל מחדש בעוד 15 שנ'").
+        // A run takes it out as well: with no other account left, it waits quietly (no "מפעיל מחדש בעוד 15 שנ'" loop).
         val store2Dir = dataDir()
         val log2 = LogBus(store2Dir)
         val am2 = AccountManager(store2Dir, log2)
@@ -1129,11 +1129,38 @@ class JobManagerTest {
         val store2 = Store(store2Dir)
         store2.updateConfig { it.copy(jobs = listOf(Job(id = "j1", source = "src", target = "dst", accountIds = listOf("a")))) }
         val jobs2 = manager(store2, store2Dir, log = log2, accounts = am2)
+        // The configured account as a round sees it (its stuck client stays in the map in the app; no TDLib here).
+        jobs2.roundAccounts = { ids -> ids.map { org.tgbackup.app.data.Account(id = it) } }
+        val runnerReached = AtomicInteger()
+        jobs2.beforeRunner = { runnerReached.incrementAndGet() }
         assertNull(jobs2.start("j1"))
-        waitUntil("the run left the stuck account out", timeoutMs = 20_000) {
-            log2.entries.value.any { it.msg == line } && jobs2.status().phase == "שגיאה — מפעיל מחדש בעוד 15 שנ'"
+        waitUntil("the run left the stuck account out and waits", timeoutMs = 20_000) {
+            log2.entries.value.any { it.msg == line } && jobs2.status().phase == ALL_STUCK_PHASE
         }
+        Thread.sleep(300)
+        val waitLine = "[j1] ⏸ כל החשבונות של המשימה תקועים מאז רענון — ממתין; יחזור אחרי הפעלה מחדש של התוכנה"
+        assertEquals(1, log2.entries.value.count { it.msg == waitLine })
+        assertEquals("⏸ כל החשבונות תקועים — יחזור אחרי הפעלה מחדש של התוכנה", jobs2.status().phase)
+        assertTrue(log2.entries.value.none { "מפעיל מחדש בעוד 15 שנ'" in it.msg }, "no error loop")
+        assertEquals(1, runnerReached.get(), "one round, then a 10-minute wait")
+        assertTrue(jobs2.isRunning("j1"))
+        assertTrue("j1" in store2.config.value.autoResume, "never stopped")
+        assertTrue(store2.config.value.stopReasons.isEmpty())
         jobs2.stop("j1")
+    }
+
+    @Test
+    fun noPeriodicFlagWhileAnAccountOfTheJobIsInARefresh() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val am = AccountManager(dir, log)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log, accounts = am)
+        val t = 100_000_000L
+        assertEquals(listOf("b"), am.beginRefresh(listOf("b")))
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage(), busyUsage()), listOf("A", "B"), t, listOf("a", "b")))
+        assertFalse("j1" in jobs.refreshWanted)
+        am.gate.finish("b", RefreshResult.Done)
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage(), busyUsage()), listOf("A", "B"), t, listOf("a", "b")))
     }
 
     @Test
@@ -1231,13 +1258,12 @@ class JobManagerTest {
         val regular = org.tgbackup.app.data.Account(id = "a")
         val bot = org.tgbackup.app.data.Account(id = "b", botToken = "1:x")
 
-        // "בלי הורדה" with its regular account stuck: the round fails and restarts, it is not stopped.
-        val stuck = roundDecision(listOf(regular, bot), usable = setOf("b"), viaTakeout = true)
-        assertNull(stuck.stop)
-        assertTrue(stuck.error != null)
+        // "בלי הורדה" with its regular account stuck: the round waits quietly, it is not stopped (and is no error).
+        assertEquals(RoundDecision(allStuck = true), roundDecision(listOf(regular, bot), usable = setOf("b"), viaTakeout = true))
         // Every account stuck: the same.
-        assertNull(roundDecision(listOf(regular, bot), usable = emptySet(), viaTakeout = false).stop)
-        assertTrue(roundDecision(listOf(regular, bot), usable = emptySet(), viaTakeout = false).error != null)
+        assertEquals(RoundDecision(allStuck = true), roundDecision(listOf(regular, bot), usable = emptySet(), viaTakeout = false))
+        // Only bots left outside "בלי הורדה": they go on.
+        assertEquals(RoundDecision(), roundDecision(listOf(regular, bot), usable = setOf("b"), viaTakeout = false))
         // Nothing stuck: goes on; a job configured with bots only in "בלי הורדה" is still stopped by the rule.
         assertEquals(RoundDecision(), roundDecision(listOf(regular, bot), usable = setOf("a", "b"), viaTakeout = true))
         assertEquals(MSG_BOTS_ONLY_TAKEOUT, roundDecision(listOf(bot), usable = setOf("b"), viaTakeout = true).stop)
