@@ -68,4 +68,35 @@ class LoginLockTest {
         r.answer.complete("pw")
         assertEquals("pw", asked.await())
     }
+
+    @Test
+    fun aLoginIsSeenUntilTheLastOneEnds() = runBlocking {
+        val m = manager()
+        assertFalse(m.isLoggingIn("a1"))
+        val inFirst = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        val first = async(start = CoroutineStart.UNDISPATCHED) { m.trackLogin("a1") { inFirst.complete(Unit); releaseFirst.await() } }
+        val second = async(start = CoroutineStart.UNDISPATCHED) { m.trackLogin("a1") { releaseSecond.await() } }
+        withTimeout(5_000) { inFirst.await() }
+        assertTrue(m.isLoggingIn("a1"))
+        assertFalse(m.isLoggingIn("a2"))
+        releaseFirst.complete(Unit)
+        first.await()
+        assertTrue(m.isLoggingIn("a1"), "the screen's login ended, the job's still runs")
+        releaseSecond.complete(Unit)
+        second.await()
+        assertFalse(m.isLoggingIn("a1"))
+        // Also after a failure.
+        runCatching { m.trackLogin("a1") { error("boom") } }
+        assertFalse(m.isLoggingIn("a1"))
+    }
+
+    @Test
+    fun aFailedLoginIsNotLeftCounted() = runBlocking {
+        val m = manager()
+        val acc = org.tgbackup.app.data.Account(id = "a1", name = "A")
+        assertTrue(m.login(acc).isFailure, "no TDLib client for the account")
+        assertFalse(m.isLoggingIn("a1"))
+    }
 }

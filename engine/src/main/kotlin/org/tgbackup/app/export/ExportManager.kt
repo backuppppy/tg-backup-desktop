@@ -136,6 +136,22 @@ class ExportManager(
         return mutex.withLock { block() }
     }
 
+    /** Accounts with a login of the export session going on, with how many (the screen's and a job's may overlap). */
+    private val loggingIn = java.util.concurrent.ConcurrentHashMap<String, Int>()
+
+    /** True while a login of [id]'s export session runs or waits for its turn: a refresh must not close its TDLib then. */
+    fun isLoggingIn(id: String): Boolean = (loggingIn[id] ?: 0) > 0
+
+    /** Runs [block] with [id] counted in [isLoggingIn]. */
+    internal suspend fun <T> trackLogin(id: String, block: suspend () -> T): T {
+        loggingIn.merge(id, 1, Int::plus)
+        try {
+            return block()
+        } finally {
+            loggingIn.computeIfPresent(id) { _, n -> if (n <= 1) null else n - 1 }
+        }
+    }
+
     private val _running = MutableStateFlow<RunningExport?>(null)
     val running: StateFlow<RunningExport?> = _running.asStateFlow()
 
@@ -203,6 +219,12 @@ class ExportManager(
      * at a time: a caller that waited finds the session the other one made, and only checks it.
      */
     suspend fun login(account: Account, origin: PasswordOrigin = PasswordOrigin.Screen): Result<Unit> = runCatching {
+        // Counted before the refresh check below: a refresh that begins after it sees the login (AccountManager asks
+        // JobManager.accountInUse under its mutex) and skips the account.
+        trackLogin(account.id) { loginTracked(account, origin) }
+    }
+
+    private suspend fun loginTracked(account: Account, origin: PasswordOrigin) {
         val tdlib = accounts[account.id] ?: error("החשבון לא מחובר ב-TG Backup")
         if (!tdlib.isReady) error("החשבון לא מחובר ב-TG Backup")
         // Its TDLib instance is being closed and reopened: confirming a QR token now would fail half way.

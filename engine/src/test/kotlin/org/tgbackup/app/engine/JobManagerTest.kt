@@ -488,6 +488,25 @@ class JobManagerTest {
     }
 
     @Test
+    fun anAccountWhoseExportSessionLogsInIsInUse() = runBlocking {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val accounts = AccountManager(dir, log)
+        val exports = org.tgbackup.app.export.ExportManager(dir, accounts, log)
+        val jobs = JobManager(Store(dir), accounts, log, scope) { exports }
+        assertFalse(jobs.accountInUse("a1"))
+        val inside = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val login = async(Dispatchers.Default) { exports.trackLogin("a1") { inside.complete(Unit); release.await() } }
+        inside.await()
+        assertTrue(jobs.accountInUse("a1"), "the daily refresh must not close its TDLib during the login")
+        assertFalse(jobs.accountInUse("a2"))
+        release.complete(Unit)
+        login.await()
+        assertFalse(jobs.accountInUse("a1"))
+    }
+
+    @Test
     fun theLatestIdIsReadEveryTenMinutesByDefault() {
         val dir = dataDir()
         val log = LogBus(dir)
