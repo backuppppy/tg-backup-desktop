@@ -205,6 +205,8 @@ class ExportManager(
     suspend fun login(account: Account, origin: PasswordOrigin = PasswordOrigin.Screen): Result<Unit> = runCatching {
         val tdlib = accounts[account.id] ?: error("החשבון לא מחובר ב-TG Backup")
         if (!tdlib.isReady) error("החשבון לא מחובר ב-TG Backup")
+        // Its TDLib instance is being closed and reopened: confirming a QR token now would fail half way.
+        if (accounts.gate.inProgress(account.id)) error("החשבון מתרענן כרגע — נסה שוב בעוד דקה")
         val me = tdlib.client.getMe().getOrNull() ?: error("לא ניתן לקרוא את פרטי החשבון")
         serialLogin(account.id) {
             val c = client(account)

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.tgbackup.app.data.Job
@@ -674,6 +675,39 @@ class JobManagerTest {
         assertEquals(50L, store.progress("j1").latestId)
         assertEquals(50L, jobs.status().latestId)
         assertFalse(jobs.isRunning("j1"))
+    }
+
+    @Test
+    fun refreshLatestIsCoalescedPerJob() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        store.updateConfig { it.copy(jobs = it.jobs + Job(id = "j2", source = "src", target = "dst", accountIds = listOf("a"))) }
+        val jobs = manager(store, dir)
+        // Without a logged-in account the real read returns null at once, so the read itself is replaced.
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val reads = AtomicInteger()
+        jobs.readLatest = { id ->
+            reads.incrementAndGet()
+            if (id == "j1") {
+                entered.complete(Unit)
+                release.await()
+            }
+            77L
+        }
+        runBlocking {
+            val first = scope.async { jobs.refreshLatest("j1") }
+            entered.await()
+            // The same job while its read runs: not read again.
+            assertNull(jobs.refreshLatest("j1"))
+            // Another job is not held back.
+            assertEquals(77L, jobs.refreshLatest("j2"))
+            release.complete(Unit)
+            assertEquals(77L, first.await())
+            // Once the first read ended, the job is read again.
+            assertEquals(77L, jobs.refreshLatest("j1"))
+        }
+        assertEquals(3, reads.get())
     }
 
     private val botReason = "⛔ נעצרה: הבוט X לא יכול לכתוב ביעד"

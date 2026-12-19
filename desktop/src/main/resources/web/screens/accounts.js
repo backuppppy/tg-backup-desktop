@@ -208,7 +208,8 @@ function update(c, acc, state) {
   const ready = auth.type === 'Ready';
 
   // Android's LaunchedEffect(acc.id, auth): ask the export session again whenever the auth changes to Ready.
-  const authKey = JSON.stringify(auth);
+  // Without the label: a refresh changes only the label (its step), which is not a new login.
+  const authKey = JSON.stringify([auth.type, auth.display ?? null, auth.hint ?? null, auth.why ?? null]);
   if (authKey !== c.authKey) {
     c.authKey = authKey;
     // A bot has no export session.
@@ -217,15 +218,16 @@ function update(c, acc, state) {
   }
   c.authType = auth.type;
 
-  const line = ready && !acc.isBot ? exportLine(c, state.exportPrefs?.availableAt?.[acc.id]) : null;
+  // While refreshing the old session may still be Ready; the status line then shows the refresh label, and the
+  // export session line and its buttons are hidden (its login needs the account's TDLib session).
+  const readyLine = ready && !st?.refreshing;
+  const line = readyLine && !acc.isBot ? exportLine(c, state.exportPrefs?.availableAt?.[acc.id]) : null;
   const shown = { acc, auth, error, exportLine: line, busy: c.busy, exportBusy: c.exportBusy, exportLoggedIn: c.exportLoggedIn, refreshing: !!st?.refreshing };
   const key = JSON.stringify(shown);
   if (c.shownKey === key) return;
   c.shownKey = key;
   c.shown = shown;
 
-  // While refreshing the old session may still be Ready; the status line then shows the refresh label.
-  const readyLine = ready && !st?.refreshing;
   // A Latin display name keeps its own order (`(@user)`) inside the RTL line.
   const authText = acc.isBot
     ? (readyLine ? ['🤖 בוט מחובר כ-', h('bdi', {}, auth.display ?? '')] : `🤖 בוט: ${auth.label}`)
@@ -267,10 +269,10 @@ function update(c, acc, state) {
   let exportButton = null;
   if (acc.isBot) {
     exportButton = null;
-  } else if (ready && c.exportLoggedIn === false) {
+  } else if (readyLine && c.exportLoggedIn === false) {
     exportButton = h('button', { type: 'button', class: 'outlined', disabled: c.exportBusy, onclick: () => exportLogin(c) },
       c.exportBusy ? 'מחבר…' : 'חבר סשן ייצוא');
-  } else if (ready && c.exportLoggedIn === true) {
+  } else if (readyLine && c.exportLoggedIn === true) {
     exportButton = h('button', { type: 'button', class: 'outlined', disabled: c.exportBusy, onclick: () => exportCheck(c) },
       c.exportBusy ? 'בודק…' : 'בדוק סשן ייצוא');
   }

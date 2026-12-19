@@ -305,6 +305,43 @@ test('Ready while refreshing shows the refresh label instead of the connected li
   const byId = (id) => page.locator(`.account-card[data-account-id="${id}"]`);
   await expect(byId('f1').locator('.account-auth')).toHaveText('📱 סשן רגיל: 🔄 מתרענן — סוגר');
   await expect(byId('f2').locator('.account-auth')).toHaveText('🤖 בוט: 🔄 מתרענן — סוגר');
+  // No export session line and no export buttons while the account's TDLib session is being refreshed.
+  await expect(byId('f1').getByText(/סשן ייצוא/)).toHaveCount(0);
+  await expect(byId('f1').getByRole('button')).toHaveText(['ערוך', 'התנתק', 'מחק']);
+});
+
+test('a refresh step change (label only) does not ask the export session again', async ({ page }) => {
+  const real = await state(page.request);
+  const states = (step) => [{ id: 'g1', auth: { ...AUTH.Ready('Gal'), label: `🔄 מתרענן — ${step}` }, refreshing: true }];
+  const snapshot = { ...real, log: [], accounts: [acc('g1')], accountStates: [{ id: 'g1', auth: AUTH.Ready('Gal') }] };
+  let calls = 0;
+  await page.route('**/api/events', (route) => {
+    calls += 1;
+    if (calls === 1) {
+      return route.fulfill({
+        status: 200,
+        headers: { 'Content-Type': 'text/event-stream' },
+        body: `retry: 300\nevent: snapshot\ndata: ${JSON.stringify(snapshot)}\n\n`,
+      });
+    }
+    if (calls > 3) return route.fulfill({ status: 200, headers: { 'Content-Type': 'text/event-stream' }, body: 'retry: 600000\n\n' });
+    const step = calls === 2 ? 'סוגר' : 'ממתין לסגירה';
+    return route.fulfill({
+      status: 200,
+      headers: { 'Content-Type': 'text/event-stream' },
+      body: `retry: 300\nevent: accountStates\ndata: ${JSON.stringify(states(step))}\n\n`,
+    });
+  });
+  const asked = [];
+  await page.route(/\/api\/export\/[^/]+\/session$/, (route) => {
+    asked.push(route.request().url().split('/').at(-2));
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ loggedIn: true }) });
+  });
+  await open(page);
+  const card = page.locator('.account-card[data-account-id="g1"]');
+  await expect(card.locator('.account-auth')).toHaveText('📱 סשן רגיל: 🔄 מתרענן — ממתין לסגירה');
+  await expect.poll(() => calls).toBeGreaterThanOrEqual(4);
+  expect(asked).toEqual(['g1']);
 });
 
 test('a detached Accounts screen draws nothing: its countdown waits, and moves on when it is back', async ({ page }) => {

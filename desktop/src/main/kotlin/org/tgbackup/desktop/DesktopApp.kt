@@ -33,6 +33,8 @@ import org.tgbackup.app.engine.LogBus
 import org.tgbackup.app.engine.SentryOnce
 import io.sentry.SentryLevel
 import org.tgbackup.app.export.ExportManager
+import kotlinx.coroutines.flow.first
+import org.tgbackup.app.tg.AccountClient
 import org.tgbackup.app.tg.AccountManager
 import org.tgbackup.app.tg.AuthUi
 import org.tgbackup.desktop.remote.ProcessTailscale
@@ -43,6 +45,8 @@ import org.tgbackup.desktop.remote.findTailscale
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.Collections
+import java.util.WeakHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration.Companion.seconds
 
@@ -207,14 +211,23 @@ class DesktopApp(
             }
         }
 
-        // The source's latest id of every job, read without running it: whenever an account of the job logs in
-        // (which is also how a saved session comes back after launch), and right away for the jobs that have none.
+        // The source's latest id of every job, read without running it: once per client instance, when it first logs
+        // in (which is also how a saved session comes back after launch, and a refreshed one after its refresh), and
+        // right away for the jobs that have none. A map change (another account's refresh) does not read again for
+        // instances already handled.
+        val readyHandled = Collections.newSetFromMap(WeakHashMap<AccountClient, Boolean>())
         scope.launch {
             accounts.clients.collectLatest { clients ->
                 coroutineScope {
                     clients.forEach { (id, client) ->
+                        if (synchronized(readyHandled) { client in readyHandled }) return@forEach
                         launch {
-                            client.auth.map { it is AuthUi.Ready }.distinctUntilChanged().filter { it }.collect {
+                            client.auth.first { it is AuthUi.Ready }
+                            if (!synchronized(readyHandled) { readyHandled.add(client) }) return@launch
+                            // In the app scope: the next map change must not cancel it. After the account's refresh,
+                            // whose gate is still open when the new instance becomes ready.
+                            scope.launch {
+                                accounts.awaitIdle(listOf(id))
                                 store.config.value.jobs.filter { id in it.accountIds }.forEach { j ->
                                     launch { jobs.refreshLatest(j.id) }
                                 }
@@ -240,6 +253,8 @@ class DesktopApp(
 
     override fun close() {
         if (!closed.compareAndSet(false, true)) return
+        // First: a refresh that already closed an account's instance does not open a new one now.
+        accounts.beginShutdown()
         runCatching { exports.stop() }.onFailure { log.warn("עצירת הייצוא נכשלה: ${it.message}") }
         runBlocking {
             // Process-death equivalent: progress and autoResume stay on disk; nothing writes after this.
