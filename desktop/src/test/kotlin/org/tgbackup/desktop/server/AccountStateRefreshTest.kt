@@ -16,4 +16,13 @@ class AccountStateRefreshTest {
     fun noStepKeepsLabel() {
         assertEquals("נסגר", accountState("a", AuthUi.Closed, null).auth.label)
     }
+
+    @Test
+    fun refreshingFlagFollowsStep() {
+        val with = accountState("a", AuthUi.Ready("x"), null, "סוגר")
+        assertEquals(true, with.refreshing)
+        assertEquals("🔄 מתרענן — סוגר", with.auth.label)
+        assertEquals("Ready", with.auth.type)
+        assertEquals(false, accountState("a", AuthUi.Ready("x"), null).refreshing)
+    }
 }

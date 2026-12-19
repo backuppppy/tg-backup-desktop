@@ -115,7 +115,7 @@ fun AuthUi.toDto(): AuthDto = when (this) {
 val NoClientAuth: AuthUi = AuthUi.Unsupported("חסרים API ID / Hash")
 
 @Serializable
-data class AccountStateDto(val id: String, val auth: AuthDto, val lastError: String? = null)
+data class AccountStateDto(val id: String, val auth: AuthDto, val lastError: String? = null, val refreshing: Boolean = false)
 
 fun accountState(id: String, client: AccountClient?): AccountStateDto =
     if (client == null) AccountStateDto(id, NoClientAuth.toDto()) else accountState(id, client.auth.value, client.lastError.value, client.refreshStep.value)
@@ -123,7 +123,7 @@ fun accountState(id: String, client: AccountClient?): AccountStateDto =
 /** While [refreshStep] is set the label says so; the type stays, so the screen still treats the account as not Ready. */
 fun accountState(id: String, auth: AuthUi, lastError: String?, refreshStep: String? = null): AccountStateDto {
     val dto = auth.toDto()
-    return AccountStateDto(id, if (refreshStep == null) dto else dto.copy(label = "🔄 מתרענן — $refreshStep"), lastError)
+    return AccountStateDto(id, if (refreshStep == null) dto else dto.copy(label = "🔄 מתרענן — $refreshStep"), lastError, refreshing = refreshStep != null)
 }
 
 @Serializable

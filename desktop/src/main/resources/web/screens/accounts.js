@@ -218,17 +218,19 @@ function update(c, acc, state) {
   c.authType = auth.type;
 
   const line = ready && !acc.isBot ? exportLine(c, state.exportPrefs?.availableAt?.[acc.id]) : null;
-  const shown = { acc, auth, error, exportLine: line, busy: c.busy, exportBusy: c.exportBusy, exportLoggedIn: c.exportLoggedIn };
+  const shown = { acc, auth, error, exportLine: line, busy: c.busy, exportBusy: c.exportBusy, exportLoggedIn: c.exportLoggedIn, refreshing: !!st?.refreshing };
   const key = JSON.stringify(shown);
   if (c.shownKey === key) return;
   c.shownKey = key;
   c.shown = shown;
 
+  // While refreshing the old session may still be Ready; the status line then shows the refresh label.
+  const readyLine = ready && !st?.refreshing;
   // A Latin display name keeps its own order (`(@user)`) inside the RTL line.
   const authText = acc.isBot
-    ? (ready ? ['🤖 בוט מחובר כ-', h('bdi', {}, auth.display ?? '')] : `🤖 בוט: ${auth.label}`)
-    : ready ? ['✅ סשן רגיל: מחובר כ-', h('bdi', {}, auth.display ?? '')] : `📱 סשן רגיל: ${auth.label}`;
-  const authCls = ready ? 'ok-color' : auth.type === 'Unsupported' ? 'error-color' : '';
+    ? (readyLine ? ['🤖 בוט מחובר כ-', h('bdi', {}, auth.display ?? '')] : `🤖 בוט: ${auth.label}`)
+    : readyLine ? ['✅ סשן רגיל: מחובר כ-', h('bdi', {}, auth.display ?? '')] : `📱 סשן רגיל: ${auth.label}`;
+  const authCls = readyLine ? 'ok-color' : auth.type === 'Unsupported' ? 'error-color' : '';
   c.top.replaceChildren(...[
     h('h3', { class: 'account-title' }, `${acc.isBot ? '🤖 ' : ''}${blank(acc.name) ? (acc.isBot ? 'בוט' : 'ללא שם') : acc.name}`),
     acc.isBot

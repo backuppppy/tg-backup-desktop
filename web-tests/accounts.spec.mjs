@@ -292,6 +292,21 @@ test('Ready shows the connected line and the export session line per state', asy
   await expect(byId('r4').locator('.account-export')).toHaveText('✅ סשן ייצוא: מחובר ומוכן');
 });
 
+test('Ready while refreshing shows the refresh label instead of the connected line', async ({ page }) => {
+  await fakeAccounts(page, {
+    accounts: [acc('f1'), { ...acc('f2'), isBot: true }],
+    states: [
+      { id: 'f1', auth: { ...AUTH.Ready('Dana'), label: '🔄 מתרענן — סוגר' }, refreshing: true },
+      { id: 'f2', auth: { ...AUTH.Ready('Bot'), label: '🔄 מתרענן — סוגר' }, refreshing: true },
+    ],
+    sessions: { f1: true },
+  });
+  await open(page);
+  const byId = (id) => page.locator(`.account-card[data-account-id="${id}"]`);
+  await expect(byId('f1').locator('.account-auth')).toHaveText('📱 סשן רגיל: 🔄 מתרענן — סוגר');
+  await expect(byId('f2').locator('.account-auth')).toHaveText('🤖 בוט: 🔄 מתרענן — סוגר');
+});
+
 test('a detached Accounts screen draws nothing: its countdown waits, and moves on when it is back', async ({ page }) => {
   const now = Math.floor(Date.now() / 1000);
   await page.clock.install({ time: now * 1000 });
