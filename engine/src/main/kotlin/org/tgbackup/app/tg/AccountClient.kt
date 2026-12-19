@@ -56,6 +56,7 @@ import org.tgbackup.app.engine.isServerMessageId
 import org.tgbackup.app.engine.probeLatestOutcome
 import org.tgbackup.app.engine.scanForward
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
@@ -90,6 +91,7 @@ class AccountClient(
     initial: Account,
     val baseDir: File,
     private val log: LogBus,
+    inheritedChats: Map<String, Chat> = emptyMap(),
 ) {
     /** Display fields (name) may change while the session stays alive. */
     @Volatile
@@ -117,7 +119,22 @@ class AccountClient(
      * already given up (a stuck or timed-out send) is never collected: [completeSend] drops those after [EARLY_KEEP_MS].
      */
     private val earlySends = ConcurrentHashMap<Long, Pair<SendOutcome, Long>>()
-    private val chatCache = ConcurrentHashMap<String, Chat>()
+    private val chatCache = ConcurrentHashMap<String, Chat>(inheritedChats)
+
+    /** A copy of how chat inputs map to chats, handed to the instance that replaces this one on a refresh. */
+    fun chatCacheSnapshot(): Map<String, Chat> = HashMap(chatCache)
+
+    /** Completed when TDLib reports [AuthorizationStateClosed]: only then may another instance open [baseDir]. */
+    private val closedSignal = CompletableDeferred<Unit>()
+
+    private val _refreshStep = MutableStateFlow<String?>(null)
+
+    /** The refresh step this instance is in (shown as "🔄 מתרענן — <step>"), or null when not refreshing. */
+    val refreshStep: StateFlow<String?> = _refreshStep.asStateFlow()
+
+    internal fun setRefreshStep(step: String?) {
+        _refreshStep.value = step
+    }
 
     /** The newest server id seen in live updates, per chat (a bot's chat has no last message, so this helps find it). */
     private val maxSeen = ConcurrentHashMap<Long, Long>()
@@ -200,7 +217,10 @@ class AccountClient(
             is AuthorizationStateWaitRegistration ->
                 _auth.value = AuthUi.Unsupported("המספר לא רשום בטלגרם")
             is AuthorizationStateLoggingOut, is AuthorizationStateClosing -> Unit
-            is AuthorizationStateClosed -> _auth.value = AuthUi.Closed
+            is AuthorizationStateClosed -> {
+                closedSignal.complete(Unit)
+                _auth.value = AuthUi.Closed
+            }
             else -> _auth.value = AuthUi.Unsupported("מצב התחברות לא נתמך: ${state::class.simpleName}")
         }
     }
@@ -261,6 +281,31 @@ class AccountClient(
     }
 
     fun dispose() = scope.cancel()
+
+    /**
+     * Closes this instance for a refresh and waits for TDLib's real [AuthorizationStateClosed], logging every
+     * [logEveryMs]. True once closed (the scope is cancelled then). False after [maxWaitMs] without it: the scope is
+     * left alone and the caller must not open another instance on [baseDir].
+     */
+    suspend fun closeForRefresh(maxWaitMs: Long = 600_000, logEveryMs: Long = 30_000): Boolean {
+        client.close()
+        val start = System.currentTimeMillis()
+        while (true) {
+            val elapsed = System.currentTimeMillis() - start
+            if (elapsed >= maxWaitMs) return false
+            val slice = minOf(logEveryMs, maxWaitMs - elapsed)
+            if (withTimeoutOrNull(slice) { closedSignal.await() } != null) break
+            _refreshStep.value = "ממתין לסגירה"
+            val waited = (System.currentTimeMillis() - start) / 1000
+            if (waited * 1000 < maxWaitMs) {
+                val m = waited / 60
+                val ss = String.format(Locale.ROOT, "%02d", waited % 60)
+                log.warn("[$tag] 🔄 עדיין ממתין לסגירה (${m}:${ss} דק')")
+            }
+        }
+        scope.cancel()
+        return true
+    }
 
     suspend fun awaitReady() = auth.first { it is AuthUi.Ready }
 
