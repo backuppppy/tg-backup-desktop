@@ -913,4 +913,194 @@ class JobManagerTest {
         Thread.sleep(500)
         assertEquals(listOf(listOf("a") to "עצירת משימה"), calls.toList())
     }
+
+    // ── Periodic refresh at a safe point (refresh stage 4) ──
+
+    private fun storeWithTwoAccountJob(dir: File): Store {
+        val store = Store(dir)
+        store.updateConfig { it.copy(jobs = listOf(Job(id = "j1", source = "src", target = "dst", accountIds = listOf("a", "b")))) }
+        return store
+    }
+
+    /** Replaces the periodic refresh with a recorder; every account given is begun. */
+    private fun JobManager.recordPeriodic(block: suspend () -> Unit = {}): MutableList<Pair<List<String>, String>> {
+        val calls = Collections.synchronizedList(mutableListOf<Pair<List<String>, String>>())
+        beginAccounts = { it }
+        refreshPeriodic = { _, ids, reason ->
+            calls.add(ids to reason)
+            block()
+        }
+        return calls
+    }
+
+    private fun busyUsage(createdAt: Long = 0) = org.tgbackup.app.tg.AccountUsage(createdAt).apply {
+        addWork(43_200_000)
+        addHandled(1_000)
+    }
+
+    @Test
+    fun periodicFlagWaitsAfterAnAttempt() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        val t = 100_000_000L
+
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(org.tgbackup.app.tg.AccountUsage(0)), listOf("A"), t), "no work yet")
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A", "B"), t))
+        assertTrue("j1" in jobs.refreshWanted)
+        assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 רענון נדרש — סיבה: 12 שעות עבודה | חשבונות: A, B" })
+
+        // An attempt was made: the same job is not flagged again for 30 minutes.
+        jobs.refreshWanted.remove("j1")
+        jobs.periodicAttemptAt["j1"] = t
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 1_799_999))
+        assertFalse("j1" in jobs.refreshWanted)
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 1_800_000))
+        assertTrue("j1" in jobs.refreshWanted)
+    }
+
+    @Test
+    fun aFlagThatFindsNoSafePointInTwoHoursIsDropped() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        val t = 100_000_000L
+
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t))
+        jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_199_999)
+        assertTrue("j1" in jobs.refreshWanted)
+
+        jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_200_000)
+        assertFalse("j1" in jobs.refreshWanted)
+        assertEquals(t + 7_200_000, jobs.periodicAttemptAt["j1"])
+        assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 רענון בוטל — לא נמצאה נקודה בטוחה תוך שעתיים; ינסה שוב בעוד 30 דק'" })
+        // Not flagged again right away.
+        jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_200_001)
+        assertFalse("j1" in jobs.refreshWanted)
+    }
+
+    @Test
+    fun refreshAtSafePointRefreshesAllJobAccountsOnce() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val store = storeWithTwoAccountJob(dir)
+        val jobs = manager(store, dir, log = log)
+        val calls = jobs.recordPeriodic()
+        jobs.refreshWanted.add("j1")
+        val memory = RunMemory().apply { lastBotProbeAt = 12_345 }
+
+        runBlocking { jobs.refreshAtSafePoint("j1", "j1", listOf("a", "b"), memory) }
+
+        assertEquals(listOf(listOf("a", "b") to "12 שעות עבודה"), calls.toList())
+        assertFalse("j1" in jobs.refreshWanted)
+        assertTrue(jobs.periodicAttemptAt["j1"] != null)
+        assertEquals("🔄 רענון: ממשיך…", jobs.status().phase)
+        assertEquals(0L, memory.lastBotProbeAt, "a caught-up bot probes in full again after the refresh")
+        assertTrue(log.entries.value.any { it.msg.startsWith("[j1] 🔄 רענון הושלם ב-") && it.msg.endsWith(" — ממשיך מהודעה 0") })
+    }
+
+    @Test
+    fun phaseSuffixWhileWanted() {
+        val dir = dataDir()
+        val jobs = manager(storeWithTwoAccountJob(dir), dir)
+
+        jobs.reporter("j1").phase("קורא הודעות 1–50")
+        assertEquals("קורא הודעות 1–50", jobs.status().phase)
+
+        jobs.refreshWanted.add("j1")
+        jobs.reporter("j1").phase("קורא הודעות 1–50")
+        assertEquals("קורא הודעות 1–50 · 🔄 רענון ממתין לנקודה בטוחה", jobs.status().phase)
+    }
+
+    @Test
+    fun resumeLineOncePerRefresh() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        jobs.recordPeriodic()
+
+        jobs.reporter("j1").copied()
+        assertTrue(log.entries.value.none { "🔄 חזרה לפעילות" in it.msg }, "no line without a refresh")
+
+        runBlocking { jobs.refreshAtSafePoint("j1", "j1", listOf("a", "b")) }
+        jobs.reporter("j1").copied()
+        jobs.reporter("j1").copied()
+
+        val lines = log.entries.value.filter { "🔄 חזרה לפעילות" in it.msg }
+        assertEquals(1, lines.size)
+        assertTrue(lines.single().msg.startsWith("[j1] 🔄 חזרה לפעילות — הועתקה הודעה ראשונה אחרי "))
+        assertEquals(3, jobs.status().copied)
+    }
+
+    @Test
+    fun aRunGoesOnAfterAPeriodicRefreshWithItsCountersAndClock() {
+        val dir = dataDir()
+        val store = storeWithTwoAccountJob(dir)
+        store.saveProgress("j1") { Progress(lastId = 77, copiedTotal = 500, runMillis = 1_000) }
+        val jobs = manager(store, dir)
+        val proceed = CompletableDeferred<Unit>()
+        val calls = jobs.recordPeriodic { proceed.await() }
+        val atSafePoint = AtomicInteger()
+        // Stands for a runner: it leaves at its safe point while a refresh is wanted.
+        jobs.beforeRunner = { id ->
+            atSafePoint.incrementAndGet()
+            if (id in jobs.refreshWanted) throw RefreshPoint()
+        }
+
+        jobs.refreshWanted.add("j1")
+        assertNull(jobs.start("j1"))
+        jobs.reporter("j1").copied()
+        jobs.reporter("j1").failed()
+        val before = jobs.status()
+        proceed.complete(Unit)
+
+        waitUntil("the run refreshed and went on", timeoutMs = 10_000) { calls.size == 1 && atSafePoint.get() >= 2 }
+        assertTrue(jobs.isRunning("j1"))
+        assertTrue("j1" in store.config.value.autoResume)
+        assertTrue(store.config.value.stopReasons.isEmpty())
+        val after = jobs.status()
+        assertEquals(1, after.copied)
+        assertEquals(1, after.failed)
+        assertEquals(before.copiedTotal, after.copiedTotal)
+        assertEquals(77L, store.progress("j1").lastId)
+        assertTrue(store.progress("j1").runMillis >= 1_000)
+        assertTrue(after.runningSince > 0, "the clock keeps running")
+        assertFalse("j1" in jobs.refreshWanted)
+        jobs.stop("j1")
+    }
+
+    @Test
+    fun stopDuringPeriodicRefreshDoesNotResume() {
+        val dir = dataDir()
+        val store = storeWithTwoAccountJob(dir)
+        val jobs = manager(store, dir, refreshDelay = 3_600_000)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val calls = jobs.recordPeriodic {
+            started.complete(Unit)
+            // As runRefresh: the refresh itself is not cancelled by the stop.
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+        }
+        val atSafePoint = AtomicInteger()
+        jobs.beforeRunner = { id ->
+            atSafePoint.incrementAndGet()
+            if (id in jobs.refreshWanted) throw RefreshPoint()
+        }
+
+        assertNull(jobs.start("j1"))
+        jobs.refreshWanted.add("j1")
+        waitUntil("the periodic refresh began", timeoutMs = 10_000) { started.isCompleted }
+        val reached = atSafePoint.get()
+        jobs.stop("j1")
+        release.complete(Unit)
+
+        assertTrue(runBlocking { jobs.awaitStopped("j1") })
+        Thread.sleep(300)
+        assertFalse(jobs.isRunning("j1"))
+        assertFalse("j1" in store.config.value.autoResume)
+        assertEquals(reached, atSafePoint.get(), "no runner after the stop")
+        assertEquals(1, calls.size)
+        assertEquals("עצור", jobs.status().phase)
+        assertFalse("j1" in jobs.refreshWanted)
+    }
 }

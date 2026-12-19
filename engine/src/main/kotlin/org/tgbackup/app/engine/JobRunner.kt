@@ -127,11 +127,16 @@ class JobRunner(
     /** Prefetched files nobody sends: each is awaited (TDLib finishes it anyway) and its file deleted. */
     private val cleanup = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** When a safe point's wait for [cleanup] last timed out (System.currentTimeMillis); 0 = not lately. */
+    @Volatile private var cleanupWaitFailedAt = 0L
+
     private companion object {
         /** Fast mode: a FloodWait longer than this hands the rest of the account's slice to a free account. */
         const val FAST_HAND_OFF_SEC = 60
         /** A safe point waits this long for the discarded prefetches; after that it is not safe yet. */
         const val CLEANUP_WAIT_MS = 120_000L
+        /** After a cleanup wait timed out, the safe points this long after it only look, without waiting. */
+        const val CLEANUP_RETRY_GAP_MS = 600_000L
 
         /** Ordered mode reads this many ids at a time. */
         const val ORDERED_WINDOW = 50
@@ -323,10 +328,17 @@ class JobRunner(
      */
     private suspend fun safePoint() {
         if (!refreshWanted()) return
-        val idle = withTimeoutOrNull(CLEANUP_WAIT_MS) {
-            cleanup.coroutineContext[kotlinx.coroutines.Job]!!.children.toList().forEach { it.join() }
-            true
-        } ?: false
+        val children = cleanup.coroutineContext[kotlinx.coroutines.Job]!!.children
+        // A wait that timed out lately is not repeated at each safe point: only a look without waiting.
+        val failedAt = cleanupWaitFailedAt
+        val idle = if (failedAt != 0L && System.currentTimeMillis() - failedAt < CLEANUP_RETRY_GAP_MS) {
+            children.none { it.isActive }
+        } else {
+            (withTimeoutOrNull(CLEANUP_WAIT_MS) {
+                children.toList().forEach { it.join() }
+                true
+            } ?: false).also { cleanupWaitFailedAt = if (it) 0L else System.currentTimeMillis() }
+        }
         if (exitForRefresh(true, accounts.all { it.isQuiet() }, idle)) {
             log.info("[$tag] 🔄 נקודה בטוחה — עוצר זמנית התחלת פעולות חדשות")
             throw RefreshPoint()
