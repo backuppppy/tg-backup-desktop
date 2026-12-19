@@ -24,6 +24,14 @@ class AccountManagerRefreshTest {
     }
 
     @Test
+    fun runRefreshReturnsResultPerId() = runBlocking {
+        val m = manager()
+        assertEquals(listOf("zz"), m.beginRefresh(listOf("zz")))
+        val r = withTimeout(5_000) { m.runRefresh(listOf("zz"), "x") }
+        assertEquals(mapOf("zz" to RefreshResult.Skipped), r)
+    }
+
+    @Test
     fun runRefreshSkipsBusyAccount() = runBlocking {
         val dir = Files.createTempDirectory("refresh").toFile()
         val log = LogBus(dir)

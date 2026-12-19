@@ -120,17 +120,29 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
      * [isBusy] is true when its turn comes (a job started using it meanwhile) is skipped, so a user start never waits
      * for the rest of the queue.
      */
-    suspend fun runRefresh(ids: List<String>, reason: String, isBusy: (String) -> Boolean = { false }) {
+    suspend fun runRefresh(
+        ids: List<String>,
+        reason: String,
+        isBusy: (String) -> Boolean = { false },
+        wants: (AccountUsage, Long) -> Boolean = RefreshPolicy::wantsAfterStop,
+        onStep: (String) -> Unit = {},
+    ): Map<String, RefreshResult> {
         val remaining = LinkedHashSet(ids)
+        val results = LinkedHashMap<String, RefreshResult>()
         var anyDone = false
         try {
             for (id in ids.distinct()) {
                 remaining.remove(id) // from here on [refreshOne] finishes it
-                val result = withContext(NonCancellable) { refreshOne(id, reason, isBusy) }
+                val k = ids.indexOf(id) + 1
+                val result = withContext(NonCancellable) { refreshOne(id, reason, isBusy, wants, onStep, k, ids.size) }
+                results[id] = result
                 if (result == RefreshResult.Done) anyDone = true
             }
         } finally {
-            for (id in remaining) gate.finish(id, RefreshResult.Skipped)
+            for (id in remaining) {
+                gate.finish(id, RefreshResult.Skipped)
+                results.putIfAbsent(id, RefreshResult.Skipped)
+            }
             if (anyDone) {
                 scope.launch {
                     delay(60_000)
@@ -138,9 +150,15 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
                 }
             }
         }
+        return results
     }
 
-    private suspend fun refreshOne(id: String, reason: String, isBusy: (String) -> Boolean): RefreshResult {
+    fun memorySample(): String = memory()
+
+    private suspend fun refreshOne(
+        id: String, reason: String, isBusy: (String) -> Boolean,
+        wants: (AccountUsage, Long) -> Boolean, onStep: (String) -> Unit, k: Int, n: Int,
+    ): RefreshResult {
         var result = RefreshResult.Failed
         try {
             result = mutex.withLock {
@@ -148,7 +166,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
                     log.info("[${_clients.value[id]?.tag ?: id}] 🔄 דילוג על רענון — משימה התחילה להשתמש בחשבון")
                     RefreshResult.Skipped
                 } else {
-                    refreshLocked(id, reason)
+                    refreshLocked(id, reason, wants, onStep, k, n)
                 }
             }
         } catch (e: CancellationException) {
@@ -166,7 +184,9 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
      * Under [mutex], so no sync/logout/purge can open a second instance on the directory meanwhile. A new instance is
      * opened only after the old one reported a real AuthorizationStateClosed.
      */
-    private suspend fun refreshLocked(id: String, reason: String): RefreshResult {
+    private suspend fun refreshLocked(
+        id: String, reason: String, wants: (AccountUsage, Long) -> Boolean, onStep: (String) -> Unit, k: Int, n: Int,
+    ): RefreshResult {
         val now = System.currentTimeMillis()
         val old = _clients.value[id]
         if (old == null || !old.isReady) return RefreshResult.Skipped
@@ -174,11 +194,12 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             log.info("[${old.tag}] 🔄 דילוג על רענון — יש שליחה פתוחה")
             return RefreshResult.Skipped
         }
-        if (!RefreshPolicy.wantsAfterStop(old.usage, now)) return RefreshResult.Skipped
+        if (!wants(old.usage, now)) return RefreshResult.Skipped
 
         log.info("[${old.tag}] 🔄 רענון — סיבה: $reason | ${old.usage.describe(now)} | זיכרון לפני: ${memory()}")
         old.setRefreshStep("סוגר")
-        if (!old.closeForRefresh(CLOSE_WAIT_MS)) {
+        onStep("🔄 רענון: סוגר את ${old.tag} ($k/$n)")
+        if (!old.closeForRefresh(CLOSE_WAIT_MS, onWaiting = { onStep("🔄 רענון: ממתין לסגירת ${old.tag}") })) {
             // Its auth now says it is stuck (and it is never ready again), so the step label is dropped.
             old.setRefreshStep(null)
             reportStuck(old.tag, id)
@@ -197,6 +218,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             AccountClient(old.account, dirFor(id), log, old.chatCacheSnapshot()).also {
                 created = it
                 it.setRefreshStep("פותח מחדש")
+                onStep("🔄 רענון: פותח מחדש את ${old.tag}")
                 it.start()
                 _clients.value = _clients.value + (id to it)
             }
@@ -220,6 +242,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
         log.info("[${fresh.tag}] 🔄 נסגר אחרי $closedSec שנ', נפתח מחדש")
 
         fresh.setRefreshStep("ממתין לחיבור")
+        onStep("🔄 רענון: ממתין לחיבור ${fresh.tag}")
         val ready = try {
             withTimeoutOrNull(300_000) { fresh.awaitReady() } != null
         } finally {
