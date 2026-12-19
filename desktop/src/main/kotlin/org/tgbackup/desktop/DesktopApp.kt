@@ -165,6 +165,9 @@ class DesktopApp(
             log.info("ההגדרות יובאו מהגרסה הקודמת. יש להתחבר מחדש לכל חשבון (פעם אחת).")
         }
 
+        // The daily maintenance (idle refresh and storage cleanup); a job or an export keeps its account out of it.
+        accounts.startMaintenance(scope, isBusy = { jobs.accountInUse(it) })
+
         // Keep one TDLib client per configured account.
         scope.launch {
             store.config.map { it.accounts }.distinctUntilChanged().collect { accounts.sync(it) }

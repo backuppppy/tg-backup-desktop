@@ -939,6 +939,56 @@ class JobManagerTest {
         addHandled(1_000)
     }
 
+    private fun handledUsage(n: Int) = org.tgbackup.app.tg.AccountUsage(0).apply { addHandled(n) }
+
+    @Test
+    fun caughtUpFlagsWithItsReason() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        val t = 100_000_000L
+        jobs.reporter("j1").phase("מעודכן — ממתין להודעות חדשות")
+
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(handledUsage(4_999)), listOf("A"), t))
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(handledUsage(5_000)), listOf("A"), t))
+        assertTrue("j1" in jobs.refreshWanted)
+        assertEquals("מעודכן אחרי 5,000 הודעות", jobs.refreshReason["j1"])
+        assertTrue(log.entries.value.any { it.msg.contains("סיבה: מעודכן אחרי 5,000 הודעות") })
+    }
+
+    @Test
+    fun caughtUpNeedsTheCaughtUpPhase() {
+        val dir = dataDir()
+        val jobs = manager(storeWithTwoAccountJob(dir), dir)
+        jobs.reporter("j1").phase("קורא הודעות 1–50")
+        assertFalse(jobs.periodicTick("j1", "j1", listOf(handledUsage(9_000)), listOf("A"), 100_000_000L))
+    }
+
+    @Test
+    fun periodicReasonStillTwelveHours() = runBlocking {
+        val dir = dataDir()
+        val jobs = manager(storeWithTwoAccountJob(dir), dir)
+        val calls = jobs.recordPeriodic()
+        jobs.reporter("j1").phase("מעודכן — ממתין להודעות חדשות")
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), 100_000_000L))
+        assertEquals("12 שעות עבודה", jobs.refreshReason["j1"])
+        jobs.refreshAtSafePoint("j1", "j1", listOf("a"))
+        assertEquals(listOf(listOf("a") to "12 שעות עבודה"), calls.toList())
+        assertNull(jobs.refreshReason["j1"])
+    }
+
+    @Test
+    fun caughtUpReasonReachesTheRefresh() = runBlocking {
+        val dir = dataDir()
+        val jobs = manager(storeWithTwoAccountJob(dir), dir)
+        val calls = jobs.recordPeriodic()
+        jobs.reporter("j1").phase("מעודכן — ממתין להודעות חדשות")
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(handledUsage(5_000)), listOf("A"), 100_000_000L))
+        jobs.refreshAtSafePoint("j1", "j1", listOf("a"))
+        assertEquals("מעודכן אחרי 5,000 הודעות", calls.single().second)
+        assertNull(jobs.refreshReason["j1"])
+    }
+
     @Test
     fun periodicFlagWaitsAfterAnAttempt() {
         val dir = dataDir()
