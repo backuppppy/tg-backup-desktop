@@ -845,4 +845,38 @@ class JobManagerTest {
         }
         jobs.stop("j2")
     }
+
+    @Test
+    fun aCancellingRunOfAnotherJobKeepsItsAccountsBusy() {
+        val dir = dataDir()
+        val store = storeWithTwoJobsOnOneAccount(dir)
+        val jobs = manager(store, dir, refreshDelay = 100)
+        val calls = jobs.recordRefreshes()
+        // j2 was started and stopped during j1's wait, and its run is still cancelling.
+        val cancelling = kotlinx.coroutines.Job()
+        jobs.addLiveRunForTest(cancelling, "j2")
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+
+        Thread.sleep(1_000)
+        assertTrue(calls.none { "a" in it.first }, "no refresh of an account a cancelling run still uses: $calls")
+        cancelling.cancel()
+    }
+
+    @Test
+    fun stopTwiceSchedulesOneRefresh() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        val jobs = manager(store, dir, refreshDelay = 100)
+        val calls = jobs.recordRefreshes()
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+        jobs.stop("j1")
+
+        waitUntil("the refresh after the stop ran", timeoutMs = 3_000) { calls.size == 1 }
+        Thread.sleep(500)
+        assertEquals(listOf(listOf("a") to "עצירת משימה"), calls.toList())
+    }
 }

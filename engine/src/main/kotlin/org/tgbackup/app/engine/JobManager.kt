@@ -93,6 +93,12 @@ class JobManager(
     /** Every run not completed yet, with its job: the current ones and stopped ones still cancelling. */
     private val live = ConcurrentHashMap<CoJob, String>()
 
+    /** Registers [run] as a live (not completed) run of [jobId], for a test of a run that cancels slowly. */
+    internal fun addLiveRunForTest(run: CoJob, jobId: String) {
+        live[run] = jobId
+        run.invokeOnCompletion { live.remove(run) }
+    }
+
     /** [latestTick], for a test of its default. */
     internal val latestTickMs: Long get() = latestTick
 
@@ -417,34 +423,40 @@ class JobManager(
     fun stop(jobId: String) {
         // Read before anything changes: a forget after the job left the config has no accounts to refresh.
         val accountIds = store.config.value.jobs.firstOrNull { it.id == jobId }?.accountIds.orEmpty()
-        val hadRun = running[jobId] != null || live.containsValue(jobId)
+        // The runs this stop ends (a stopped one still cancelling included): the refresh waits for these only.
+        val stoppedRuns = live.filterValues { it == jobId }.keys.toList()
+        val hadRun = running[jobId] != null || stoppedRuns.isNotEmpty()
         store.updateConfig { it.copy(autoResume = it.autoResume - jobId) }
         running[jobId]?.let { run ->
             // The time up to now is the run's; a new run may start before this one's finally runs.
             flushRunTime(jobId, goOn = false, run = run)
             run.cancel()
         }
-        if (hadRun && accountIds.isNotEmpty()) scheduleRefreshAfterStop(jobId, accountIds)
+        if (hadRun && accountIds.isNotEmpty()) {
+            scheduleRefreshAfterStop(jobId, accountIds, (stoppedRuns + listOfNotNull(running[jobId])).distinct())
+        }
         log.warn("[$jobId] נעצר")
     }
 
     /**
-     * Once [jobId]'s run ended and [refreshDelay] passed, refreshes those of [accountIds] that no running job uses.
+     * Once [stoppedRuns] (the runs of [jobId] the stop ended) completed and [refreshDelay] passed, refreshes those of [accountIds] that no running job uses.
      * The check and the opening of the refreshes are under [clockLock], where start() registers a run: a run
      * registered before is seen as busy, one registered after finds the refresh open and waits for it (runJob).
+     * A run still cancelling (in [live]) keeps its job's accounts busy as well.
      */
-    private fun scheduleRefreshAfterStop(jobId: String, accountIds: List<String>) {
+    private fun scheduleRefreshAfterStop(jobId: String, accountIds: List<String>, stoppedRuns: List<CoJob>) {
         if (!refreshPending.add(jobId)) return
         scope.launch {
             var begun = emptyList<String>()
             try {
-                if (!awaitStopped(jobId, timeoutMs = 600_000)) {
+                // Only the stopped runs: a new run of the same job started meanwhile is seen as busy below.
+                if (withTimeoutOrNull(600_000) { stoppedRuns.forEach { it.join() } } == null) {
                     log.warn("[$jobId] 🔄 רענון אחרי עצירה בוטל: הריצה לא הסתיימה")
                     return@launch
                 }
                 delay(refreshDelay)
                 begun = synchronized(clockLock) {
-                    val busy = store.config.value.jobs.filter { isRunning(it.id) }.flatMap { it.accountIds }.toSet()
+                    val busy = store.config.value.jobs.filter { isRunning(it.id) || live.containsValue(it.id) }.flatMap { it.accountIds }.toSet()
                     beginAccounts(accountIds.distinct().filter { it !in busy })
                 }
             } catch (e: CancellationException) {
@@ -536,6 +548,8 @@ class JobManager(
         if (source.isBlank()) return null
         // A regular account first: it reads the newest id from memory; a bot has to probe for it.
         val ac = job.accountIds.mapNotNull { accounts[it] }.sortedBy { it.account.isBot }.firstOrNull { it.isReady } ?: return null
+        // Its client is being closed and reopened: not read now (the caller's loop tries again later).
+        if (accounts.gate.inProgress(ac.account.id)) return null
         if (!refreshMayRead(isRunning(jobId), ac.account.isBot)) return null
         var chatId = 0L
         var chatTitle = ""
