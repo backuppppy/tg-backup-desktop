@@ -1,5 +1,6 @@
 package org.tgbackup.app.engine
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -10,8 +11,10 @@ import org.tgbackup.app.data.Job
 import org.tgbackup.app.data.Progress
 import org.tgbackup.app.data.Store
 import org.tgbackup.app.tg.AccountManager
+import org.tgbackup.app.tg.RefreshResult
 import java.io.File
 import java.nio.file.Files
+import java.util.Collections
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -33,12 +36,20 @@ class JobManagerTest {
     private fun dataDir(): File =
         Files.createTempDirectory("jobs").resolve("תיקייה עם רווח").toFile().apply { mkdirs() }
 
-    private fun manager(store: Store, dir: File, latestTick: Long = 3_600_000, latestRetry: Long = 20_000, passRefreshGap: Long = 60_000): JobManager {
-        val log = LogBus(dir)
+    private fun manager(
+        store: Store,
+        dir: File,
+        latestTick: Long = 3_600_000,
+        latestRetry: Long = 20_000,
+        passRefreshGap: Long = 60_000,
+        refreshDelay: Long = 60_000,
+        log: LogBus = LogBus(dir),
+        accounts: AccountManager = AccountManager(dir, log),
+    ): JobManager {
         // No account is configured, so no job reaches the runner and exports is never invoked.
         // A slow CI machine can miss a 50 ms tick, so these real-time tests do not cap a segment at two ticks
         // (that cap is tested with a hand-moved clock).
-        return JobManager(store, AccountManager(dir, log), log, scope, runTick = 50, latestTick = latestTick, latestRetry = latestRetry, passRefreshGap = passRefreshGap, maxSegment = 60_000) { error("unused") }
+        return JobManager(store, accounts, log, scope, runTick = 50, latestTick = latestTick, latestRetry = latestRetry, passRefreshGap = passRefreshGap, maxSegment = 60_000, refreshDelay = refreshDelay) { error("unused") }
     }
 
     private fun waitUntil(what: String, timeoutMs: Long = 5_000, cond: () -> Boolean) {
@@ -724,5 +735,114 @@ class JobManagerTest {
         assertTrue(refreshMayRead(jobRunning = false, isBot = true))
         assertTrue(refreshMayRead(jobRunning = true, isBot = false))
         assertTrue(refreshMayRead(jobRunning = false, isBot = false))
+    }
+
+    // ── Refresh after a stop (refresh stage 2) ──
+
+    private fun storeWithTwoJobsOnOneAccount(dir: File): Store {
+        val store = Store(dir)
+        store.updateConfig {
+            it.copy(
+                jobs = listOf(
+                    Job(id = "j1", source = "src", target = "dst", accountIds = listOf("a")),
+                    Job(id = "j2", source = "src2", target = "dst2", accountIds = listOf("a")),
+                ),
+            )
+        }
+        return store
+    }
+
+    /** Replaces the manager's refresh with a recorder; every account given is begun. */
+    private fun JobManager.recordRefreshes(): MutableList<Pair<List<String>, String>> {
+        val calls = Collections.synchronizedList(mutableListOf<Pair<List<String>, String>>())
+        beginAccounts = { it }
+        refreshAccounts = { ids, reason -> calls.add(ids to reason) }
+        return calls
+    }
+
+    @Test
+    fun stopSchedulesOneRefreshOfTheJobsAccounts() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        val jobs = manager(store, dir, refreshDelay = 100)
+        val calls = jobs.recordRefreshes()
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+
+        waitUntil("the refresh after the stop ran", timeoutMs = 3_000) { calls.size == 1 }
+        assertEquals(listOf("a") to "עצירת משימה", calls.single())
+        Thread.sleep(500)
+        assertEquals(1, calls.size)
+    }
+
+    @Test
+    fun startDuringDelayCancelsRefreshOfThatAccount() {
+        val dir = dataDir()
+        val store = storeWithTwoJobsOnOneAccount(dir)
+        // A longer wait than the other tests: j2 must start inside it also on a slow machine.
+        val jobs = manager(store, dir, refreshDelay = 500)
+        val calls = jobs.recordRefreshes()
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+        assertTrue(runBlocking { jobs.awaitStopped("j1") })
+        assertNull(jobs.start("j2"))
+
+        Thread.sleep(1_500)
+        assertTrue(calls.none { "a" in it.first }, "no refresh of an account a running job uses: $calls")
+        jobs.stop("j2")
+    }
+
+    @Test
+    fun stopThenForgetSchedulesOneRefresh() {
+        val dir = dataDir()
+        val store = storeWithIdleJob(dir)
+        val jobs = manager(store, dir, refreshDelay = 100)
+        val calls = jobs.recordRefreshes()
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+        store.updateConfig { it.copy(jobs = emptyList()) }
+        jobs.forget("j1")
+
+        waitUntil("the refresh after the stop ran", timeoutMs = 3_000) { calls.size == 1 }
+        Thread.sleep(500)
+        assertEquals(listOf(listOf("a") to "עצירת משימה"), calls.toList())
+    }
+
+    @Test
+    fun runWaitsForRefreshBeforeTakingClients() {
+        val dir = dataDir()
+        val store = storeWithTwoJobsOnOneAccount(dir)
+        val log = LogBus(dir)
+        val am = AccountManager(dir, log)
+        val jobs = manager(store, dir, refreshDelay = 100, log = log, accounts = am)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        jobs.beginAccounts = { ids -> ids.filter { am.gate.begin(it) != null } }
+        jobs.refreshAccounts = { ids, _ ->
+            started.complete(Unit)
+            release.await()
+            ids.forEach { am.gate.finish(it, RefreshResult.Done) }
+        }
+
+        assertNull(jobs.start("j1"))
+        jobs.stop("j1")
+        waitUntil("the refresh began", timeoutMs = 3_000) { started.isCompleted }
+        assertNull(jobs.start("j2"))
+
+        // Without clients the run first waits up to 10 s for one to appear.
+        waitUntil("the run waits for the refresh", timeoutMs = 20_000) {
+            jobs.status("j2").phase == "🔄 ממתין לרענון החשבונות…"
+        }
+        Thread.sleep(300)
+        assertEquals("🔄 ממתין לרענון החשבונות…", jobs.status("j2").phase)
+
+        release.complete(Unit)
+        waitUntil("the run goes on once the refresh finished", timeoutMs = 5_000) {
+            jobs.status("j2").phase != "🔄 ממתין לרענון החשבונות…"
+        }
+        jobs.stop("j2")
     }
 }
