@@ -8,12 +8,11 @@ import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 class AccountManagerRefreshTest {
-    private fun manager(): AccountManager {
-        val dir: File = Files.createTempDirectory("refresh").toFile()
-        return AccountManager(dir, LogBus(dir))
-    }
+    private fun manager(dir: File = Files.createTempDirectory("refresh").toFile()): AccountManager =
+        AccountManager(dir, LogBus(dir))
 
     @Test
     fun runRefreshOfUnknownAccountFinishesSkipped() = runBlocking {
@@ -35,5 +34,18 @@ class AccountManagerRefreshTest {
         val m = manager()
         assertEquals(listOf("a"), m.beginRefresh(listOf("a")))
         assertEquals(listOf("b"), m.beginRefresh(listOf("a", "b")))
+    }
+
+    @Test
+    fun stuckAccountIsLeftAloneByPurge() = runBlocking {
+        val root: File = Files.createTempDirectory("refresh").toFile()
+        val m = manager(root)
+        m.gate.begin("a")
+        m.gate.finish("a", RefreshResult.Stuck)
+        val dir = File(root, "tdlib/a").apply { mkdirs() }
+        val file = File(dir, "db.sqlite").apply { writeText("x") }
+        m.purge("a")
+        assertTrue(dir.exists())
+        assertTrue(file.exists())
     }
 }

@@ -45,7 +45,10 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             val credentialsChanged = acc != null &&
                 (acc.apiId != client.account.apiId || acc.apiHash != client.account.apiHash || acc.phone != client.account.phone ||
                     acc.botToken != client.account.botToken)
-            if (acc == null || credentialsChanged) {
+            if ((acc == null || credentialsChanged) && gate.isStuck(id)) {
+                // Its instance may still be open on the directory: never close it again or open another one there.
+                log.warn("[${client.tag}] 🔄 החשבון תקוע ברענון — שינוי ההגדרות יחול אחרי הפעלה מחדש של התוכנה")
+            } else if (acc == null || credentialsChanged) {
                 client.close()
                 current.remove(id)
             } else if (acc != client.account) {
@@ -54,7 +57,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
             }
         }
         for ((id, acc) in wanted) {
-            if (id !in current) {
+            if (id !in current && !gate.isStuck(id)) {
                 current[id] = AccountClient(acc, dirFor(id), log).also { it.start() }
             }
         }
@@ -63,6 +66,7 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
 
     /** Logs the account out, wipes its local TDLib data and starts a fresh client ready for a new login. */
     suspend fun logout(id: String) = mutex.withLock {
+        if (leftAloneWhileStuck(id, "התנתקות")) return@withLock
         val client = _clients.value[id] ?: return@withLock
         client.logOutAndClose()
         client.dispose()
@@ -80,9 +84,17 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
     }
 
     suspend fun purge(id: String) = mutex.withLock {
+        if (leftAloneWhileStuck(id, "מחיקה")) return@withLock
         _clients.value[id]?.let { it.logOutAndClose(); it.dispose() }
         _clients.value = _clients.value - id
         dirFor(id).deleteRecursively()
+    }
+
+    /** True (with a warning) when [id]'s refresh got stuck: its instance may still be open, so it is not touched. */
+    private fun leftAloneWhileStuck(id: String, what: String): Boolean {
+        if (!gate.isStuck(id)) return false
+        log.warn("[${_clients.value[id]?.tag ?: id}] 🔄 החשבון תקוע ברענון — $what תתאפשר אחרי הפעלה מחדש של התוכנה")
+        return true
     }
 
     // ── Refresh (restart an account's TDLib instance on the same directory) ──
@@ -156,10 +168,20 @@ class AccountManager(private val rootDir: File, private val log: LogBus, private
         }
         val closedSec = (System.currentTimeMillis() - now) / 1000
 
-        val fresh = AccountClient(old.account, dirFor(id), log, old.chatCacheSnapshot())
-        fresh.setRefreshStep("פותח מחדש")
-        fresh.start()
-        _clients.value = _clients.value + (id to fresh)
+        val fresh = try {
+            AccountClient(old.account, dirFor(id), log, old.chatCacheSnapshot()).also {
+                it.setRefreshStep("פותח מחדש")
+                it.start()
+                _clients.value = _clients.value + (id to it)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            // The old instance really closed, so dropping it is safe: the next sync opens a new one.
+            _clients.value = _clients.value - id
+            log.error("[${old.tag}] 🔄 פתיחה מחדש נכשלה: ${e.message ?: e::class.simpleName}")
+            return RefreshResult.Failed
+        }
         log.info("[${fresh.tag}] 🔄 נסגר אחרי $closedSec שנ', נפתח מחדש")
 
         fresh.setRefreshStep("ממתין לחיבור")
