@@ -284,6 +284,8 @@ class JobManager(
                 read()
             }
         }
+        // Limits, FloodWaits and hot accounts outlive each runner the loop builds (a restart, a refresh).
+        val memory = RunMemory()
         try {
             while (isActive) {
                 val current = store.config.value.jobs.firstOrNull { it.id == jobId } ?: break
@@ -324,6 +326,7 @@ class JobManager(
                             paused = paused,
                             report = reporter(jobId),
                             clearStartFrom = clearStartFrom,
+                            memory = memory,
                         ).run()
                     } else {
                         JobRunner(
@@ -334,6 +337,7 @@ class JobManager(
                             paused = paused,
                             report = reporter(jobId),
                             clearStartFrom = clearStartFrom,
+                            memory = memory,
                         ).run()
                     }
                 } catch (e: CancellationException) {

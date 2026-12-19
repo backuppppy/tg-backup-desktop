@@ -70,13 +70,15 @@ class TakeoutJobRunner(
     private val log: LogBus,
     private val paused: StateFlow<Boolean>,
     private val report: JobReporter,
+    /** The per-minute limiters, kept across this job's runners (before [clearStartFrom]: callers pass that one as a trailing lambda). */
+    private val memory: RunMemory = RunMemory(),
     private val clearStartFrom: () -> Unit,
 ) {
     private val tag = job.name.ifBlank { job.id }
     private val filter = job.contentFilter()
     /** Fast mode: the slice size of the wave in progress (for the diagnostics). */
     @Volatile private var waveChunk = DEFAULT_SLICE
-    private val limiters = accounts.associate { it.account.id to RateLimiter(senderLimit(job.perMinuteLimit, it.account.isBot)) }
+    private val limiters = accounts.associate { it.account.id to memory.limiter(it.account.id, senderLimit(job.perMinuteLimit, it.account.isBot)) }
     /** The accounts with an export session: they read the source and send what the bots cannot. */
     private val regular = accounts.filter { !it.account.isBot }
     /** Bots that send ordinary messages in turns with the export session (see [TakeoutTurns]); set in [run]. */
