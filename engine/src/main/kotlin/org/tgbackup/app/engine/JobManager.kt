@@ -149,6 +149,7 @@ class JobManager(
         // The clock writes every runTick, so a longer segment means the PC slept (or the program was frozen)
         // in between: that time is not run time. At most two ticks of it count (the part before the sleep is unknown).
         val counted = (now - seg.since).coerceIn(0, maxSegment)
+        store.config.value.jobs.firstOrNull { it.id == jobId }?.accountIds?.forEach { accounts[it]?.usage?.addWork(counted) }
         store.saveProgress(jobId) { it.copy(runMillis = it.runMillis + counted) }
         if (goOn) runSegments[jobId] = Segment(seg.run, now) else runSegments.remove(jobId)
         val total = store.progress(jobId).runMillis

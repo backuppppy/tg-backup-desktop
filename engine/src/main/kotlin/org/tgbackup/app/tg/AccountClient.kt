@@ -104,6 +104,14 @@ class AccountClient(
     val lastError: StateFlow<String?> = _lastError.asStateFlow()
 
     private val pendingSends = ConcurrentHashMap<Long, CompletableDeferred<SendOutcome>>()
+    /** Sends given up after [SEND_TIMEOUT] whose answer has not come yet: TDLib may still be sending them. */
+    private val abandonedSends = ConcurrentHashMap.newKeySet<Long>()
+
+    /** Activity of this TDLib instance (work time, handled messages). */
+    val usage = AccountUsage(System.currentTimeMillis())
+
+    /** True when no send is open or unanswered, so the instance can be replaced without losing a send. */
+    fun isQuiet(): Boolean = quiet(pendingSends.size, abandonedSends.size)
     /**
      * Answers that came before their waiter registered (a short race), with the time they came. One whose waiter had
      * already given up (a stuck or timed-out send) is never collected: [completeSend] drops those after [EARLY_KEEP_MS].
@@ -348,7 +356,10 @@ class AccountClient(
                     val msgs = r.result.messages.filterNotNull()
                         .filter { it.id.serverId() > afterServerId }
                         .sortedBy { it.id }
-                    if (msgs.isNotEmpty()) return Result.success(msgs)
+                    if (msgs.isNotEmpty()) {
+                        usage.addHandled(msgs.size)
+                        return Result.success(msgs)
+                    }
                 }
                 is TdlResult.Failure -> lastErr = "${r.code}: ${r.message}"
             }
@@ -376,6 +387,7 @@ class AccountClient(
             out += page
             anchor = page.minOf { it.id.serverId() }
         }
+        usage.addHandled(out.size)
         return Result.success(out.distinctBy { it.id }.sortedBy { it.id })
     }
 
@@ -459,6 +471,7 @@ class AccountClient(
                 is TdlResult.Failure -> return Result.failure(ReadFailed(r.code, r.message))
             }
         }
+        usage.addHandled(out.size)
         return Result.success(out.distinctBy { it.id }.sortedBy { it.id })
     }
 
@@ -492,7 +505,10 @@ class AccountClient(
      * deleted, which stops TDLib from sending it, and [SEND_STUCK] comes back so the caller hands it to another account.
      * A request already on its way to Telegram may still land: then a duplicate, never a lost message.
      */
-    suspend fun sendAndWait(chatId: Long, content: InputMessageContent, stuckAfterMs: Long? = null): SendOutcome {
+    suspend fun sendAndWait(chatId: Long, content: InputMessageContent, stuckAfterMs: Long? = null): SendOutcome =
+        sendAndWaitUncounted(chatId, content, stuckAfterMs).also { if (it is SendOutcome.Sent) usage.addHandled(1) }
+
+    private suspend fun sendAndWaitUncounted(chatId: Long, content: InputMessageContent, stuckAfterMs: Long?): SendOutcome {
         val tmp = when (val r = client.sendMessage(chatId = chatId, inputMessageContent = content)) {
             is TdlResult.Failure -> return SendOutcome.Failed(r.code, r.message, retryAfter(r.code, r.message))
             is TdlResult.Success -> r.result
@@ -522,7 +538,10 @@ class AccountClient(
         }
         // A plain 3-hour timeout is not cancelled: TDLib may still send it (see SEND_TIMEOUT).
         return withTimeoutOrNull(3.hours) { waitSend(waiter) }?.also { if (it is SendOutcome.Failed) pendingSends.remove(tmp.id) }
-            ?: SendOutcome.Failed(SEND_TIMEOUT, "timeout", 0).also { pendingSends.remove(tmp.id) }
+            ?: SendOutcome.Failed(SEND_TIMEOUT, "timeout", 0).also {
+                abandonedSends.add(tmp.id)
+                pendingSends.remove(tmp.id)
+            }
     }
 
     /**
@@ -541,6 +560,7 @@ class AccountClient(
     }
 
     private fun completeSend(oldId: Long, outcome: SendOutcome) {
+        abandonedSends.remove(oldId)
         val waiter = pendingSends.remove(oldId)
         if (waiter != null) {
             waiter.complete(outcome)

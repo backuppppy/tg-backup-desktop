@@ -57,6 +57,13 @@ class AccountManager(private val rootDir: File, private val log: LogBus) {
     }
 
     /** Removes on-disk data for an account that was deleted from the config. */
+    /** One line with every account's instance activity; empty when there are no clients. */
+    fun usageLine(now: Long = System.currentTimeMillis()): String {
+        val all = clients.value.values
+        if (all.isEmpty()) return ""
+        return "פעילות חשבונות: " + all.joinToString(" | ") { "${it.tag}: ${it.usage.describe(now)}" }
+    }
+
     suspend fun purge(id: String) = mutex.withLock {
         _clients.value[id]?.let { it.logOutAndClose(); it.dispose() }
         _clients.value = _clients.value - id
