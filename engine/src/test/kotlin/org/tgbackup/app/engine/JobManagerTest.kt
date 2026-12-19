@@ -1088,15 +1088,18 @@ class JobManagerTest {
             if (id in jobs.refreshWanted) throw RefreshPoint()
         }
 
-        assertNull(jobs.start("j1"))
+        // Raised before the start: the run's first round must find it. Raised after, a slow machine's first round may
+        // pass first, and the next one comes only after the 10 s wait for clients and the 15 s restart.
         jobs.refreshWanted.add("j1")
-        waitUntil("the periodic refresh began", timeoutMs = 10_000) { started.isCompleted }
+        assertNull(jobs.start("j1"))
+        runBlocking { kotlinx.coroutines.withTimeout(30_000) { started.await() } }
         val reached = atSafePoint.get()
+        assertEquals(1, reached, "the first round left for the refresh")
         jobs.stop("j1")
         release.complete(Unit)
 
-        assertTrue(runBlocking { jobs.awaitStopped("j1") })
-        Thread.sleep(300)
+        // Once the run completed, no round can come after it: no sleep needed for "no runner after the stop".
+        assertTrue(runBlocking { jobs.awaitStopped("j1", timeoutMs = 30_000) })
         assertFalse(jobs.isRunning("j1"))
         assertFalse("j1" in store.config.value.autoResume)
         assertEquals(reached, atSafePoint.get(), "no runner after the stop")
