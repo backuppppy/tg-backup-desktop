@@ -586,4 +586,5 @@ button.chat-card:focus-visible { outline-offset: 0; }
 .cache-limit input { flex: 1; min-width: 0; }
 .cache-limit select { width: auto; min-width: 80px; }
 .cache-summary { font-weight: 600; }
+.cache-progress { font-weight: 600; color: var(--primary, inherit); }
 .cache-accounts { margin: 0; padding-inline-start: 18px; font-size: 13px; }

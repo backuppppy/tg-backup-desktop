@@ -3,7 +3,7 @@
 // and "נקה מטמון עכשיו". The login (td.binlog) is never counted and never touched.
 import { api } from '../lib/api.js';
 import { h, toast, formDialog, confirmDialog } from '../lib/ui.js';
-import { bytesText, limitMb, accountText } from '../lib/cacheFormat.js';
+import { bytesText, limitMb, accountText, cleanText, cleanAccountText } from '../lib/cacheFormat.js';
 
 
 function accountLine(a, mb) {
@@ -34,9 +34,51 @@ export async function openCacheDialog() {
   unit.addEventListener('change', update);
   update();
 
-  const media = st.accounts.reduce((s, a) => s + a.media, 0);
-  const db = st.accounts.reduce((s, a) => s + a.db, 0);
-  const backups = st.accounts.reduce((s, a) => s + a.backups, 0);
+  const summary = h('p', { class: 'cache-summary' });
+  const breakdown = h('p', {});
+  let media = 0;
+  // The totals at the top, from the last measure.
+  const totals = () => {
+    media = st.accounts.reduce((s, a) => s + a.media, 0);
+    const db = st.accounts.reduce((s, a) => s + a.db, 0);
+    const backups = st.accounts.reduce((s, a) => s + a.backups, 0);
+    summary.textContent = `התוכנה תופסת עכשיו בדיסק: ${bytesText(st.disk)}`;
+    breakdown.textContent = `מתוך זה החשבונות: ${bytesText(media + db + backups)} — מדיה שאפשר למחוק בלי לאבד נתונים ${bytesText(media)} · מסדי הודעות ${bytesText(db)}${backups > 0 ? ` · גיבויי איפוס (נמחקים לבד אחרי 24 שעות) ${bytesText(backups)}` : ''}`;
+  };
+  totals();
+
+  // "נקה מטמון עכשיו" as it goes: TDLib deletes an account's files in one call, so the numbers move after each account.
+  const progress = h('p', { class: 'cache-progress', hidden: true });
+  const freed = h('ul', { class: 'cache-accounts', hidden: true });
+  let open = true;
+  const showClean = (c) => {
+    const text = cleanText(c);
+    progress.textContent = text;
+    progress.hidden = !text;
+    freed.replaceChildren(...c.accounts.map((a) => h('li', {}, cleanAccountText(a))));
+    freed.hidden = c.accounts.length === 0;
+  };
+  const follow = async () => {
+    clean.disabled = true;
+    try {
+      for (;;) {
+        const c = await api('GET', '/api/cache/clean');
+        if (!open) return;
+        showClean(c);
+        if (!c.running) break;
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      // Done: measure again, so the lines and the totals show what is left.
+      st = await api('GET', '/api/cache');
+      if (!open) return;
+      totals();
+      update();
+    } catch (e) {
+      toast(e.message);
+    } finally {
+      clean.disabled = false;
+    }
+  };
   const clean = h('button', {
     type: 'button',
     class: 'outlined',
@@ -48,10 +90,13 @@ export async function openCacheDialog() {
       if (!ok) return;
       try {
         await api('POST', '/api/cache/clean');
-        toast('הניקוי התחיל — בלוג ייכתב כמה נמחק');
       } catch (e) {
         toast(e.message);
+        return;
       }
+      progress.textContent = 'הניקוי התחיל…';
+      progress.hidden = false;
+      follow();
     },
   }, 'נקה מטמון עכשיו');
 
@@ -74,6 +119,9 @@ export async function openCacheDialog() {
     return false;
   };
 
+  // A clean that is already running (started before this screen opened) is followed too.
+  api('GET', '/api/cache/clean').then((c) => { if (c.running) follow(); else showClean(c); }).catch(() => {});
+
   await formDialog({
     title: 'מטמון',
     okText: 'שמור',
@@ -81,11 +129,13 @@ export async function openCacheDialog() {
     okClass: '',
     onOk: save,
     content: [
-      h('p', { class: 'cache-summary' }, `התוכנה תופסת עכשיו בדיסק: ${bytesText(st.disk)}`),
-      h('p', {}, `מתוך זה החשבונות: ${bytesText(media + db + backups)} — מדיה שאפשר למחוק בלי לאבד נתונים ${bytesText(media)} · מסדי הודעות ${bytesText(db)}${backups > 0 ? ` · גיבויי איפוס (נמחקים לבד אחרי 24 שעות) ${bytesText(backups)}` : ''}`),
+      summary,
+      breakdown,
       h('h3', {}, 'כמה כל חשבון תופס עכשיו'),
       list,
       h('div', { class: 'row' }, clean),
+      progress,
+      freed,
       h('h3', {}, 'מגבלה'),
       h('label', { class: 'field' },
         h('span', { class: 'field-label' }, 'כמה כל חשבון יכול לשמור (מדיה ומסד הודעות יחד)'),
@@ -95,4 +145,5 @@ export async function openCacheDialog() {
       error,
     ],
   }).result;
+  open = false;
 }

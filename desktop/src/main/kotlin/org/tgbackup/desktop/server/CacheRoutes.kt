@@ -31,9 +31,28 @@ data class CacheDto(
 @Serializable
 data class CacheInput(val perAccountMb: Long)
 
+/** One account in "נקה מטמון עכשיו": how much its clean freed; skipped when it was not ready or busy. */
+@Serializable
+data class CacheCleanAccountDto(val tag: String, val freedBytes: Long, val skipped: Boolean)
+
+/** "נקה מטמון עכשיו" as it goes: running, accounts done of total, the one in hand, and what was freed so far. */
+@Serializable
+data class CacheCleanDto(
+    val running: Boolean,
+    val done: Int,
+    val total: Int,
+    val current: String?,
+    val files: Int,
+    val freedBytes: Long,
+    val accounts: List<CacheCleanAccountDto>,
+    val startedAt: Long,
+    val finishedAt: Long,
+)
+
 /**
  * Settings → מטמון: `GET /api/cache` (the sizes now, measured on disk), `PUT /api/cache` (the limit per account, in
- * MB) and `POST /api/cache/clean` ("נקה מטמון עכשיו": deletes the media in the background; the log says how much).
+ * MB), `POST /api/cache/clean` ("נקה מטמון עכשיו": deletes the media in the background) and `GET /api/cache/clean`
+ * (how far that clean is and how much it freed, after each account).
  */
 fun Route.cacheRoutes(app: DesktopApp) {
     get("/api/cache") {
@@ -59,9 +78,26 @@ fun Route.cacheRoutes(app: DesktopApp) {
         }
     }
 
+    get("/api/cache/clean") {
+        val s = app.accounts.cacheClean.value
+        call.respond(
+            CacheCleanDto(
+                running = s.running,
+                done = s.done,
+                total = s.total,
+                current = s.current,
+                files = s.files,
+                freedBytes = s.freedBytes,
+                accounts = s.accounts.map { CacheCleanAccountDto(it.tag, it.freedBytes, it.skipped) },
+                startedAt = s.startedAt,
+                finishedAt = s.finishedAt,
+            ),
+        )
+    }
+
     post("/api/cache/clean") {
         command {
-            app.scope.launch { app.accounts.cleanCacheNow() }
+            if (!app.accounts.cacheClean.value.running) app.scope.launch { app.accounts.cleanCacheNow() }
         }
     }
 }

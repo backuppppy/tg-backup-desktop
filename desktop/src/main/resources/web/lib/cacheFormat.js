@@ -24,3 +24,21 @@ export function accountText(a, limitMb) {
   const over = Number.isFinite(limitMb) && a.media + a.db > limitMb * MB ? ' ⚠️ מעל המגבלה' : '';
   return `${bytesText(total)} מתוך ${bytesText(limitMb * MB)}${over} (${parts.join(' · ')})`;
 }
+
+/** "נקה מטמון עכשיו" as it goes and at its end; '' before any clean. Matches the engine's cleanProgressText. */
+export function cleanText(s) {
+  if (s.running) {
+    const at = s.current ? ` את ${s.current}` : '';
+    return `מנקה${at} (${Math.min(s.done + 1, s.total)}/${s.total}) — נמחקו עד עכשיו ${bytesText(s.freedBytes)} (${s.files} קבצים)`;
+  }
+  if (s.finishedAt > 0) {
+    const n = s.accounts.filter((a) => a.freedBytes > 0).length;
+    return `הניקוי הסתיים — נמחקו ${bytesText(s.freedBytes)} (${s.files} קבצים) מ-${n} חשבונות`;
+  }
+  return '';
+}
+
+/** One account's line in the clean: what it freed, or why it was left. */
+export function cleanAccountText(a) {
+  return a.skipped ? `${a.tag} — לא נוקה (לא מחובר, באמצע רענון או שגיאה)` : `${a.tag} — נמחקו ${bytesText(a.freedBytes)}`;
+}
