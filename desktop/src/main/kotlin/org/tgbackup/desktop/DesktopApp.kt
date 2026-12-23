@@ -172,6 +172,10 @@ class DesktopApp(
         scope.launch {
             store.config.map { it.accounts }.distinctUntilChanged().collect { accounts.sync(it) }
         }
+        // Settings → מטמון: the limit each account may keep.
+        scope.launch {
+            store.config.map { it.cache.perAccountMb }.distinctUntilChanged().collect { accounts.cacheLimitMb = it }
+        }
 
         // Keep the PC awake while work runs ([busy]), unless switched off in Settings. Power calls can block (up to 5 s) or throw: they run
         // on IO and never break the collector.

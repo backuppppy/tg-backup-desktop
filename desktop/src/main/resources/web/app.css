@@ -580,3 +580,10 @@ button.chat-card:focus-visible { outline-offset: 0; }
   .tabs a:hover { color: var(--on-surface); }
   .tabs a:not([aria-current="page"]):hover .pill { background: rgba(90, 169, 240, .1); }
 }
+
+/* Settings → מטמון */
+.cache-limit { gap: 8px; align-items: center; }
+.cache-limit input { flex: 1; min-width: 0; }
+.cache-limit select { width: auto; min-width: 80px; }
+.cache-summary { font-weight: 600; }
+.cache-accounts { margin: 0; padding-inline-start: 18px; max-height: 220px; overflow-y: auto; font-size: 13px; }

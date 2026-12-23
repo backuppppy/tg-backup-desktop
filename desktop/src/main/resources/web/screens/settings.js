@@ -2,6 +2,7 @@
 // PC: its switch, password, state and address; on the phone: a logout), and about with the version and links.
 import { api } from '../lib/api.js';
 import { h, toast, formDialog } from '../lib/ui.js';
+import { openCacheDialog } from './cache.js';
 
 const BACKGROUND_TEXT =
   'כשמשימה או ייצוא רצים וסוגרים את החלון, התוכנה ממשיכה לפעול ברקע (ענן ליד השעון). כשאין משימות פעילות, סגירת החלון מסיימת אותה. כדי שהמשימות יתקדמו, המחשב צריך להיות דלוק.';
@@ -249,6 +250,11 @@ function build(root, remoteViewer) {
       keepAwake.row,
     ),
     remoteViewer ? phoneCard() : remote.el,
+    h('section', { class: 'card' },
+      h('h2', {}, 'מטמון'),
+      h('p', {}, 'כמה מקום כל חשבון שומר במחשב, כמה תופס עכשיו, וניקוי.'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'outlined', onclick: () => openCacheDialog() }, 'הגדרות מטמון')),
+    ),
     h('section', { class: 'card' },
       h('h2', {}, 'אודות'),
       version,
