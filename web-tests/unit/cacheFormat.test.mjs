@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MB, bytesText, limitMb, accountText, cleanText, cleanAccountText } from '../../desktop/src/main/resources/web/lib/cacheFormat.js';
+import { MB, bytesText, limitMb, accountText, cleanText, cleanAccountText, worthCleaning, cleanable } from '../../desktop/src/main/resources/web/lib/cacheFormat.js';
 
 test('bytesText shows MB below a GB and GB with one decimal above', () => {
   assert.equal(bytesText(320 * MB), '320MB');
@@ -36,6 +36,14 @@ test('cleanText tells how far the clean is and how much it freed', () => {
       accounts: [{ tag: 'a', freedBytes: 1536 * MB }, { tag: 'b', freedBytes: 0 }, { tag: 'c', freedBytes: 0, skipped: true }] }),
     'הניקוי הסתיים — נמחקו 1.5GB (50 קבצים) מ-1 חשבונות',
   );
+});
+
+test('only an account with a MB of media or more is worth cleaning', () => {
+  assert.equal(worthCleaning(0), false);
+  assert.equal(worthCleaning(MB - 1), false);
+  assert.equal(worthCleaning(MB), true);
+  assert.deepEqual(cleanable([{ tag: 'a', media: 0 }, { tag: 'b', media: 5 * MB }]).map((a) => a.tag), ['b']);
+  assert.equal(cleanText({ running: false, total: 0, finishedAt: 5, accounts: [] }), 'אין מה למחוק — אין קבצי מדיה באף חשבון');
 });
 
 test('cleanAccountText shows what an account freed or that it was left', () => {

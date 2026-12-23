@@ -2,6 +2,16 @@
 
 export const MB = 1048576;
 
+/** Under a MB (shown as 0MB) an account has nothing to clean; as the engine's CacheClean.MIN_BYTES. */
+export function worthCleaning(mediaBytes) {
+  return mediaBytes >= MB;
+}
+
+/** The accounts "נקה מטמון עכשיו" would clean: those with media to delete. */
+export function cleanable(accounts) {
+  return accounts.filter((a) => worthCleaning(a.media));
+}
+
 /** "1.5GB" / "320MB". */
 export function bytesText(bytes) {
   const mb = Math.max(0, bytes) / MB;
@@ -31,6 +41,7 @@ export function cleanText(s) {
     const at = s.current ? ` את ${s.current}` : '';
     return `מנקה${at} (${Math.min(s.done + 1, s.total)}/${s.total}) — נמחקו עד עכשיו ${bytesText(s.freedBytes)} (${s.files} קבצים)`;
   }
+  if (s.finishedAt > 0 && s.total === 0) return 'אין מה למחוק — אין קבצי מדיה באף חשבון';
   if (s.finishedAt > 0) {
     const n = s.accounts.filter((a) => a.freedBytes > 0).length;
     return `הניקוי הסתיים — נמחקו ${bytesText(s.freedBytes)} (${s.files} קבצים) מ-${n} חשבונות`;

@@ -3,7 +3,7 @@
 // and "נקה מטמון עכשיו". The login (td.binlog) is never counted and never touched.
 import { api } from '../lib/api.js';
 import { h, toast, formDialog, confirmDialog } from '../lib/ui.js';
-import { bytesText, limitMb, accountText, cleanText, cleanAccountText } from '../lib/cacheFormat.js';
+import { bytesText, limitMb, accountText, cleanText, cleanAccountText, cleanable } from '../lib/cacheFormat.js';
 
 
 function accountLine(a, mb) {
@@ -37,6 +37,14 @@ export async function openCacheDialog() {
   const summary = h('p', { class: 'cache-summary' });
   const breakdown = h('p', {});
   let media = 0;
+  let running = false;
+  const nothing = h('span', { class: 'text', hidden: true }, 'אין מה למחוק — אין קבצי מדיה באף חשבון');
+  // The button is for media to delete: with none, it is off and says so.
+  const canClean = () => {
+    const none = cleanable(st.accounts).length === 0;
+    clean.disabled = running || none;
+    nothing.hidden = running || !none;
+  };
   // The totals at the top, from the last measure.
   const totals = () => {
     media = st.accounts.reduce((s, a) => s + a.media, 0);
@@ -59,7 +67,8 @@ export async function openCacheDialog() {
     freed.hidden = c.accounts.length === 0;
   };
   const follow = async () => {
-    clean.disabled = true;
+    running = true;
+    canClean();
     try {
       for (;;) {
         const c = await api('GET', '/api/cache/clean');
@@ -76,16 +85,19 @@ export async function openCacheDialog() {
     } catch (e) {
       toast(e.message);
     } finally {
-      clean.disabled = false;
+      running = false;
+      canClean();
     }
   };
   const clean = h('button', {
     type: 'button',
     class: 'outlined',
     onclick: async () => {
+      const n = cleanable(st.accounts).length;
+      if (n === 0) return canClean();
       const ok = await confirmDialog({
         title: 'ניקוי מטמון',
-        text: `יימחקו קבצי המדיה של כל החשבונות (עד ${bytesText(media)}). המשימות ממשיכות לרוץ, וקבצים שנגעו בהם בשעתיים האחרונות נשארים. מסד ההודעות וההתחברות לא נמחקים.`,
+        text: `יימחקו קבצי המדיה של ${n} חשבונות שיש בהם מדיה (עד ${bytesText(media)}). המשימות ממשיכות לרוץ, וקבצים שנגעו בהם בשעתיים האחרונות נשארים. מסד ההודעות וההתחברות לא נמחקים.`,
       });
       if (!ok) return;
       try {
@@ -99,6 +111,7 @@ export async function openCacheDialog() {
       follow();
     },
   }, 'נקה מטמון עכשיו');
+  canClean();
 
   const save = async () => {
     const mb = limitMb(value.value, unit.value);
@@ -133,7 +146,7 @@ export async function openCacheDialog() {
       breakdown,
       h('h3', {}, 'כמה כל חשבון תופס עכשיו'),
       list,
-      h('div', { class: 'row' }, clean),
+      h('div', { class: 'row' }, clean, nothing),
       progress,
       freed,
       h('h3', {}, 'מגבלה'),
