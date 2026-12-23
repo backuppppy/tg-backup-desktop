@@ -1030,6 +1030,31 @@ class JobManagerTest {
     }
 
     @Test
+    fun theGiveUpLineTellsWhatBlockedTheLastSafePoint() {
+        val dir = dataDir()
+        val log = LogBus(dir)
+        val jobs = manager(storeWithTwoAccountJob(dir), dir, log = log)
+        var t = 100_000_000L
+        val memory = RunMemory { t }
+        jobs.runMemories["j1"] = memory
+
+        assertTrue(jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t))
+        jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 1) // the flag's start is noted here
+        t += 7_140_000 // a safe point an hour and 59 minutes later, blocked by an abandoned send
+        memory.noteSafePoint(safePointBlock(false, listOfNotNull(org.tgbackup.app.tg.notQuietText("A", 0, 1)), 0))
+        jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), 100_000_001L + 7_200_000)
+
+        assertFalse("j1" in jobs.refreshWanted)
+        assertTrue(
+            log.entries.value.any {
+                it.msg == "[j1] 🔄 רענון בוטל — לא נמצאה נקודה בטוחה תוך שעתיים; ינסה שוב בעוד 30 דק' — " +
+                    "בנקודה הבטוחה האחרונה (לפני 1 דק'): A: 1 שליחות שפג זמנן (3 שעות) בלי תשובה מטלגרם"
+            },
+            log.entries.value.joinToString("\n") { it.msg },
+        )
+    }
+
+    @Test
     fun aFlagThatFindsNoSafePointInTwoHoursIsDropped() {
         val dir = dataDir()
         val log = LogBus(dir)
@@ -1043,7 +1068,13 @@ class JobManagerTest {
         jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_200_000)
         assertFalse("j1" in jobs.refreshWanted)
         assertEquals(t + 7_200_000, jobs.periodicAttemptAt["j1"])
-        assertTrue(log.entries.value.any { it.msg == "[j1] 🔄 רענון בוטל — לא נמצאה נקודה בטוחה תוך שעתיים; ינסה שוב בעוד 30 דק'" })
+        // No run noted a safe point here: the line says the run never reached one.
+        assertTrue(
+            log.entries.value.any {
+                it.msg == "[j1] 🔄 רענון בוטל — לא נמצאה נקודה בטוחה תוך שעתיים; ינסה שוב בעוד 30 דק' — " +
+                    "הריצה לא הגיעה לנקודה בטוחה מאז הדרישה (נתקעה בקריאה, בשליחה או בהמתנה)"
+            },
+        )
         // Not flagged again right away.
         jobs.periodicTick("j1", "j1", listOf(busyUsage()), listOf("A"), t + 7_200_001)
         assertFalse("j1" in jobs.refreshWanted)
