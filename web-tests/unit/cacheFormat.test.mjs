@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { MB, bytesText, limitMb, summaryText } from '../../desktop/src/main/resources/web/lib/cacheFormat.js';
+import { MB, bytesText, limitMb, accountText } from '../../desktop/src/main/resources/web/lib/cacheFormat.js';
 
 test('bytesText shows MB below a GB and GB with one decimal above', () => {
   assert.equal(bytesText(320 * MB), '320MB');
@@ -17,7 +17,10 @@ test('limitMb reads the field in MB or GB', () => {
   assert.ok(Number.isNaN(limitMb('-3', 'GB')));
 });
 
-test('summaryText multiplies the limit by the accounts', () => {
-  assert.equal(summaryText(1024, 19), '1.0GB × 19 חשבונות = עד 19.0GB בסך הכול');
-  assert.equal(summaryText(NaN, 19), '');
+test('accountText tells what an account takes now, against the limit', () => {
+  assert.equal(accountText({ media: 10 * MB, db: 300 * MB, backups: 0 }, 1024), '310MB מתוך 1.0GB (מדיה 10MB · מסד הודעות 300MB)');
+  assert.equal(
+    accountText({ media: 100 * MB, db: 1500 * MB, backups: 200 * MB }, 1024),
+    '1.8GB מתוך 1.0GB ⚠️ מעל המגבלה (מדיה 100MB · מסד הודעות 1.5GB · גיבוי איפוס 200MB)',
+  );
 });

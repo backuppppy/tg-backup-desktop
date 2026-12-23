@@ -15,8 +15,12 @@ export function limitMb(value, unit) {
   return Math.round(unit === 'GB' ? n * 1024 : n);
 }
 
-/** "1GB × 19 חשבונות = עד 19.0GB בסך הכול". */
-export function summaryText(mb, accounts) {
-  if (!Number.isFinite(mb)) return '';
-  return `${bytesText(mb * MB)} × ${accounts} חשבונות = עד ${bytesText(mb * MB * accounts)} בסך הכול`;
+/** One account's line: what it takes now, of its limit, and of what. */
+export function accountText(a, limitMb) {
+  const total = a.media + a.db + a.backups;
+  const parts = [`מדיה ${bytesText(a.media)}`, `מסד הודעות ${bytesText(a.db)}`];
+  if (a.backups > 0) parts.push(`גיבוי איפוס ${bytesText(a.backups)}`);
+  // The limit is for media and db together; a reset backup goes by itself after 24 hours.
+  const over = Number.isFinite(limitMb) && a.media + a.db > limitMb * MB ? ' ⚠️ מעל המגבלה' : '';
+  return `${bytesText(total)} מתוך ${bytesText(limitMb * MB)}${over} (${parts.join(' · ')})`;
 }

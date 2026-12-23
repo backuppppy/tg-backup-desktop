@@ -3,13 +3,11 @@
 // and "נקה מטמון עכשיו". The login (td.binlog) is never counted and never touched.
 import { api } from '../lib/api.js';
 import { h, toast, formDialog, confirmDialog } from '../lib/ui.js';
-import { bytesText, limitMb, summaryText } from '../lib/cacheFormat.js';
+import { bytesText, limitMb, accountText } from '../lib/cacheFormat.js';
 
 
-function accountLine(a) {
-  const parts = [`מדיה ${bytesText(a.media)}`, `מסד הודעות ${bytesText(a.db)}`];
-  if (a.backups > 0) parts.push(`גיבוי איפוס ${bytesText(a.backups)}`);
-  return h('li', {}, h('b', {}, a.tag), ` — ${parts.join(' · ')}`);
+function accountLine(a, mb) {
+  return h('li', {}, h('b', {}, a.tag), ` — ${accountText(a, mb)}`);
 }
 
 /** Opens the cache screen; resolves once it is closed. */
@@ -25,9 +23,13 @@ export async function openCacheDialog() {
   const value = h('input', { type: 'text', inputmode: 'decimal', dir: 'ltr', value: String(gb ? st.perAccountMb / 1024 : st.perAccountMb) });
   const unit = h('select', {}, h('option', { value: 'MB' }, 'MB'), h('option', { value: 'GB' }, 'GB'));
   unit.value = gb ? 'GB' : 'MB';
-  const summary = h('p', { class: 'cache-summary' });
+  const list = h('ul', { class: 'cache-accounts' });
   const error = h('p', { class: 'error-text', hidden: true });
-  const update = () => { summary.textContent = summaryText(limitMb(value.value, unit.value), st.accounts.length); };
+  // The lines follow the field: each account against the limit being typed.
+  const update = () => {
+    const mb = limitMb(value.value, unit.value);
+    list.replaceChildren(...st.accounts.map((a) => accountLine(a, Number.isFinite(mb) ? mb : st.perAccountMb)));
+  };
   value.addEventListener('input', update);
   unit.addEventListener('change', update);
   update();
@@ -79,19 +81,18 @@ export async function openCacheDialog() {
     okClass: '',
     onOk: save,
     content: [
+      h('p', { class: 'cache-summary' }, `התוכנה תופסת עכשיו בדיסק: ${bytesText(st.disk)}`),
+      h('p', {}, `מתוך זה החשבונות: ${bytesText(media + db + backups)} — מדיה שאפשר למחוק בלי לאבד נתונים ${bytesText(media)} · מסדי הודעות ${bytesText(db)}${backups > 0 ? ` · גיבויי איפוס (נמחקים לבד אחרי 24 שעות) ${bytesText(backups)}` : ''}`),
+      h('h3', {}, 'כמה כל חשבון תופס עכשיו'),
+      list,
+      h('div', { class: 'row' }, clean),
+      h('h3', {}, 'מגבלה'),
       h('label', { class: 'field' },
         h('span', { class: 'field-label' }, 'כמה כל חשבון יכול לשמור (מדיה ומסד הודעות יחד)'),
         h('div', { class: 'row cache-limit' }, value, unit),
       ),
-      summary,
       h('p', { class: 'text' }, 'כשחשבון עובר את המגבלה נמחקת קודם המדיה הישנה. אם מסד ההודעות לבד עובר אותה, הוא מתאפס ברענון הבא (לכל היותר פעם ביום לכל חשבון, עם גיבוי ל-24 שעות). ההתחברות לא נמחקת לעולם.'),
       error,
-      h('h3', {}, 'מה יש עכשיו'),
-      h('p', {}, `מדיה שאפשר למחוק בלי לאבד נתונים: ${bytesText(media)}`),
-      h('p', {}, `מסדי הודעות: ${bytesText(db)}`),
-      backups > 0 ? h('p', {}, `גיבויי איפוס (נמחקים לבד אחרי 24 שעות): ${bytesText(backups)}`) : null,
-      h('ul', { class: 'cache-accounts' }, st.accounts.map(accountLine)),
-      h('div', { class: 'row' }, clean),
-    ].filter(Boolean),
+    ],
   }).result;
 }

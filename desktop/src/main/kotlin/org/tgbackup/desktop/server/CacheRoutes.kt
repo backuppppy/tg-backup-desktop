@@ -18,14 +18,14 @@ import org.tgbackup.desktop.DesktopApp
 @Serializable
 data class CacheAccountDto(val tag: String, val isBot: Boolean, val media: Long, val db: Long, val backups: Long)
 
-/** The cache screen: the limit (MB) and its range, each account's cache, and the most all accounts may keep. */
+/** The cache screen: the limit (MB) and its range, each account's cache (largest first), and the data folder on disk now. */
 @Serializable
 data class CacheDto(
     val perAccountMb: Long,
     val minMb: Long,
     val maxMb: Long,
     val accounts: List<CacheAccountDto>,
-    val maxTotal: Long,
+    val disk: Long,
 )
 
 @Serializable
@@ -44,7 +44,7 @@ fun Route.cacheRoutes(app: DesktopApp) {
                 minMb = CacheLimit.MIN_MB,
                 maxMb = CacheLimit.MAX_MB,
                 accounts = r.accounts.map { CacheAccountDto(it.tag, it.isBot, it.mediaBytes, it.dbBytes, it.backupBytes) },
-                maxTotal = r.maxTotalBytes,
+                disk = r.diskBytes,
             ),
         )
     }
